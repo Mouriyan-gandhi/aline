@@ -40,7 +40,7 @@ Use the first clone command for the simplest independent checkout. Private repos
 - PDF export uses real resume facts. Persistent notification reads and real opportunity events are connected. Account deletion coordinates Auth and app data with durable retries.
 - On-device AI editing is implemented, but actual generation still needs a compatible iPhone acceptance test. Real command-line generation/OCR failed in this environment; injected AI and text-PDF/DOCX tests passed.
 - Google/Apple provider login, password recovery delivery and remote push need external setup. APNs is gated off. Free web-process tasks cannot guarantee always-on push delivery.
-- Certificate upload attaches the file; automatic title/issuer/date extraction is **not implemented**. It is a proposed next feature.
+- Certificate attachments now support local PDF/image autofill for identifiable title, issuer, issue date and credential URL. Typed fields are protected; review before Save. See [certificate extraction](docs/Certificate-extraction.md) for supported patterns, limits and pending device/release checks.
 
 See [feature audit](docs/feature-audit.md), [remaining service setup and device checks](docs/Remaining-service-setup.md), and [deployment evidence](docs/Render-deployment.md). No claim is made that every screen or external provider has been interactively verified.
 
@@ -67,3 +67,6 @@ The runner uses a disposable local fixture server. Validation before this public
 Draft PR: https://github.com/Mouriyan-gandhi/aline/pull/1 . It targets Mouryan's main from Harshit's integration branch; pushing this branch updates that PR. Main remains unchanged until review/merge.
 
 The hosted backend currently runs commit 2f00e6d from this integration branch. Automatic deployment is disabled. This frontend/docs publication does not deploy a new backend or switch the service repository/branch. No paid resources were enabled.
+
+
+The focused certificate suite passed with an actual synthetic text PDF. Real image OCR remains a device check because Vision is unavailable in this command-line session. This update has no backend changes and does not deploy a new service.

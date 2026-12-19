@@ -19,3 +19,6 @@
 Validation: 20 local backend tests passed; six isolated PostgreSQL tests passed; eight Swift smoke suites passed; native services/models/viewmodels typecheck. Latest full Xcode build and launch confirmed by the user. This is not an assertion of complete interactive, accessibility, visual or real provider/device acceptance testing. Decorative project GitHub labels are still presentation elements; the resume model does not provide a project repository URL editor.
 
 The latest live acceptance result is recorded in Render-deployment.md. Setup and remaining device tests: Remaining-service-setup.md.
+
+
+Certificate autofill update: local PDF/image extraction now fills supported title/issuer/issue-date/credential URL fields in the existing editor, with protected edits and explicit Save. Focused real text-PDF tests pass; actual Vision OCR and newest full Xcode build remain device/user acceptance checks. See Certificate-extraction.md.

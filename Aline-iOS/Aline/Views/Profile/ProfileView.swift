@@ -2520,6 +2520,11 @@ struct AchievementEditorSheet: View {
     @State private var draft: AchievementItem
     @State private var date: Date
     @State private var showingFileImporter: Bool = false
+    @State private var stagedToken: UUID?
+    @State private var extractionTask: Task<Void, Never>?
+    @State private var extractionGeneration = UUID()
+    @State private var isExtracting = false
+    @State private var editedFields: Set<String> = []
     let onSave: (AchievementItem) -> Task<Bool, Never>
 
     init(item: AchievementItem? = nil, category: AchievementCategory = .certificates, onSave: @escaping (AchievementItem) -> Task<Bool, Never>) {
@@ -2541,18 +2546,73 @@ struct AchievementEditorSheet: View {
     private var urlBinding: Binding<String> {
         Binding(
             get: { draft.credentialURL ?? "" },
-            set: { draft.credentialURL = $0.isEmpty ? nil : $0 }
+            set: { draft.credentialURL = $0.isEmpty ? nil : $0; editedFields.insert("url") }
         )
+    }
+
+    private func fieldBinding(_ keyPath: WritableKeyPath<AchievementItem, String>, field: String) -> Binding<String> {
+        Binding(get: { draft[keyPath: keyPath] }, set: {
+            draft[keyPath: keyPath] = $0
+            editedFields.insert(field)
+        })
+    }
+
+    private var dateBinding: Binding<Date> {
+        Binding(get: { date }, set: {
+            date = $0
+            draft.dateEarned = achievementDateFormatter.string(from: $0)
+            editedFields.insert("date")
+        })
+    }
+
+    private func cancelExtraction() {
+        extractionTask?.cancel()
+        extractionTask = nil
+        extractionGeneration = UUID()
+        isExtracting = false
+    }
+
+    private func analyseAttachment(_ entry: AttachmentStore.Pending) {
+        cancelExtraction()
+        let generation = extractionGeneration
+        let account = DeviceIdentity.deviceID
+        isExtracting = true
+        extractionTask = Task { @MainActor in
+            defer { if extractionGeneration == generation { isExtracting = false } }
+            let worker = Task.detached(priority: .userInitiated) {
+                try CertificateAnalysis.extract(data: entry.data, contentType: entry.contentType)
+            }
+            do {
+                let details = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+                guard !Task.isCancelled, extractionGeneration == generation,
+                      AttachmentStore.pending[draft.id]?.token == entry.token,
+                      DeviceIdentity.deviceID == account else { return }
+                if draft.title.isEmpty && !editedFields.contains("title"), let title = details.title { draft.title = title }
+                if draft.issuer.isEmpty && !editedFields.contains("issuer"), let issuer = details.issuer { draft.issuer = issuer }
+                if (draft.credentialURL ?? "").isEmpty && !editedFields.contains("url"), let url = details.credentialURL { draft.credentialURL = url }
+                if draft.dateEarned.isEmpty && !editedFields.contains("date"), let found = details.date {
+                    date = found
+                    draft.dateEarned = achievementDateFormatter.string(from: found)
+                }
+                isExtracting = false
+            } catch is CancellationError {
+                // Removed/replaced attachments and dismissed sheets must not receive stale results.
+            } catch {
+                guard !Task.isCancelled, extractionGeneration == generation, DeviceIdentity.deviceID == account else { return }
+                isExtracting = false
+                // Unreadable/unsupported extraction leaves the attachment and manual fields intact.
+                // No popup, automatic retry, document logging or external AI request.
+            }
+        }
     }
 
     var body: some View {
         ProfileSheetScaffold(
             title: "Achievement",
-            canSave: !draft.title.trimmingCharacters(in: .whitespaces).isEmpty
+            canSave: !draft.title.trimmingCharacters(in: .whitespaces).isEmpty && !isExtracting,
+            requiredHint: isExtracting ? "Reading certificate on this device. Review the details before saving." : "Add a title to save."
         ) {
-            var saved = draft
-            saved.dateEarned = achievementDateFormatter.string(from: date)
-            return await onSave(saved).value
+            return await onSave(draft).value
         } content: {
             ProfileCard {
                 Text("Folder")
@@ -2572,11 +2632,28 @@ struct AchievementEditorSheet: View {
             }
 
             ProfileCard {
-                ProfileField(title: "Title", text: $draft.title, placeholder: "e.g. AWS Certified Cloud Practitioner")
-                ProfileField(title: "Issuer", text: $draft.issuer, placeholder: "Who awarded it?")
-                DatePicker("Date Earned", selection: $date, in: ...Date(), displayedComponents: .date)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(AlineTheme.inkPrimary)
+                ProfileField(title: "Title", text: fieldBinding(\.title, field: "title"), placeholder: "e.g. AWS Certified Cloud Practitioner")
+                ProfileField(title: "Issuer", text: fieldBinding(\.issuer, field: "issuer"), placeholder: "Who awarded it?")
+                HStack {
+                    Text("Date Earned")
+                    Spacer()
+                    DatePicker("Date Earned", selection: dateBinding, in: ...Date(), displayedComponents: .date)
+                        .labelsHidden()
+                        .opacity(achievementDateFormatter.date(from: draft.dateEarned) == nil ? 0.015 : 1)
+                        .overlay {
+                            if achievementDateFormatter.date(from: draft.dateEarned) == nil {
+                                Text(draft.dateEarned.isEmpty ? "Not set" : draft.dateEarned)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .accessibilityLabel("Date Earned")
+                        .accessibilityValue(draft.dateEarned.isEmpty ? "Not set" : draft.dateEarned)
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(AlineTheme.inkPrimary)
                 ProfileField(title: "Description", text: $draft.descriptionText, placeholder: "What did you accomplish?", multiline: true)
             }
 
@@ -2594,7 +2671,7 @@ struct AchievementEditorSheet: View {
                             .foregroundColor(AlineTheme.inkPrimary)
                             .lineLimit(1)
                         Spacer()
-                        Button { AttachmentStore.pending.removeValue(forKey: draft.id); draft.attachmentName = nil } label: {
+                        Button { cancelExtraction(); AttachmentStore.pending.removeValue(forKey: draft.id); draft.attachmentName = nil } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundColor(AlineTheme.inkMuted)
                         }
@@ -2618,11 +2695,18 @@ struct AchievementEditorSheet: View {
                 }
             }
         }
+        .onDisappear {
+            cancelExtraction()
+            if let stagedToken, AttachmentStore.pending[draft.id]?.token == stagedToken {
+                AttachmentStore.pending.removeValue(forKey: draft.id)
+            }
+        }
         .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.pdf, .image]) { result in
             if case .success(let url) = result {
                 do {
                     draft.attachmentName = try AttachmentStore.stage(url, id: draft.id)
                     BackendSession.shared.clearFailure("Read attachment")
+                    if let entry = AttachmentStore.pending[draft.id] { stagedToken = entry.token; analyseAttachment(entry) }
                 }
                 catch { BackendSession.shared.report("Read attachment", error) }
             }

@@ -44,6 +44,7 @@
 		A18000000000000000000001 /* OnDeviceAI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A18000000000000000000002 /* OnDeviceAI.swift */; };
 		A19000000000000000000001 /* ResumeAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = A19000000000000000000002 /* ResumeAnalysis.swift */; };
 		A20000000000000000000001 /* PushRegistration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* PushRegistration.swift */; };
+		A21000000000000000000001 /* CertificateAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000002 /* CertificateAnalysis.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -85,6 +86,7 @@
 		A18000000000000000000002 /* OnDeviceAI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceAI.swift; sourceTree = "<group>"; };
 		A19000000000000000000002 /* ResumeAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResumeAnalysis.swift; sourceTree = "<group>"; };
 		A20000000000000000000002 /* PushRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRegistration.swift; sourceTree = "<group>"; };
+		A21000000000000000000002 /* CertificateAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CertificateAnalysis.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -253,6 +255,7 @@
 				A17000000000000000000002 /* SupabaseAuth.swift */,
 				A18000000000000000000002 /* OnDeviceAI.swift */,
 				A19000000000000000000002 /* ResumeAnalysis.swift */,
+				A21000000000000000000002 /* CertificateAnalysis.swift */,
 				A20000000000000000000002 /* PushRegistration.swift */,
 				445B899C395310A96C479049 /* TapInputDiagnostics.swift */,
 				123F5B10D4727E311F8C174F /* BackendStatusView.swift */,
@@ -354,6 +357,7 @@
 				A17000000000000000000001 /* SupabaseAuth.swift in Sources */,
 				A18000000000000000000001 /* OnDeviceAI.swift in Sources */,
 				A19000000000000000000001 /* ResumeAnalysis.swift in Sources */,
+				A21000000000000000000001 /* CertificateAnalysis.swift in Sources */,
 				A20000000000000000000001 /* PushRegistration.swift in Sources */,
 				A6F419E9145FDEE8873EB07F /* SkillVocabulary.swift in Sources */,
 				B10000000000000000000001 /* SplashScreenView.swift in Sources */,
