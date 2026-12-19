@@ -7,6 +7,7 @@ There is deliberately no server-side answer generation: a question carries only 
 approach and answer its contributor wrote. The app's "AI solution" is generated on-device and
 labeled as such, never stored here as if a person wrote it.
 """
+from app.community_db import save_ai_solution, list_ai_solutions
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -84,12 +85,12 @@ def _blank_to_none(value: Optional[str]) -> Optional[str]:
 
 
 @router.get("/topics")
-async def topics() -> list[str]:
+def topics() -> list[str]:
     return TOPICS
 
 
 @router.get("/questions", response_model=list[InterviewQuestion])
-async def get_questions(
+def get_questions(
     device_id: Optional[str] = None,
     companies: Optional[list[str]] = Query(None),
     roles: Optional[list[str]] = Query(None),
@@ -102,7 +103,7 @@ async def get_questions(
 
 
 @router.post("/questions", response_model=InterviewQuestion)
-async def post_question(request: CreateQuestionRequest) -> InterviewQuestion:
+def post_question(request: CreateQuestionRequest) -> InterviewQuestion:
     if request.topic not in TOPICS:
         raise HTTPException(400, f"Unknown topic. Must be one of: {TOPICS}")
     user = get_or_create_user(request.device_id)
@@ -113,7 +114,7 @@ async def post_question(request: CreateQuestionRequest) -> InterviewQuestion:
 
 
 @router.post("/questions/{question_id}/upvote", response_model=UpvoteResponse)
-async def upvote_question(question_id: str, device_id: str) -> UpvoteResponse:
+def upvote_question(question_id: str, device_id: str) -> UpvoteResponse:
     user = get_or_create_user(device_id)
     upvoted = toggle_question_upvote(question_id, user["id"])
     if upvoted is None:
@@ -122,9 +123,32 @@ async def upvote_question(question_id: str, device_id: str) -> UpvoteResponse:
 
 
 @router.post("/questions/{question_id}/save", response_model=SaveResponse)
-async def save_question(question_id: str, device_id: str) -> SaveResponse:
+def save_question(question_id: str, device_id: str) -> SaveResponse:
     user = get_or_create_user(device_id)
     saved = toggle_question_save(question_id, user["id"])
     if saved is None:
         raise HTTPException(404, "Question not found")
     return SaveResponse(saved=saved)
+
+
+
+class AISolutionRequest(BaseModel):
+    device_id: str = Field(min_length=1)
+    answer: str = Field(min_length=1, max_length=20_000)
+
+
+@router.get("/solutions")
+def get_private_ai_solutions(device_id: str) -> list[dict]:
+    user = get_or_create_user(device_id)
+    return list_ai_solutions(user["id"])
+
+
+@router.put("/questions/{question_id}/solution")
+def put_private_ai_solution(question_id: str, request: AISolutionRequest) -> dict:
+    answer = request.answer.strip()
+    if not answer:
+        raise HTTPException(400, "The generated answer is empty")
+    user = get_or_create_user(request.device_id)
+    if not save_ai_solution(user["id"], question_id, answer):
+        raise HTTPException(404, "Question not found")
+    return {"saved": True}

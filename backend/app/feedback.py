@@ -15,6 +15,7 @@ router = APIRouter(prefix="/feedback", tags=["feedback"])
 
 
 @router.post("")
-async def post_feedback(request: FeedbackRequest) -> dict:
+def post_feedback(request: FeedbackRequest) -> dict:
     feedback_id = create_feedback(request.device_id, request.category, request.message)
     return {"id": feedback_id}
+

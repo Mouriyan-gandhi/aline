@@ -6,7 +6,8 @@ pseudo-identity, same limitations.
 """
 import json
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from app.auth import account_subject
 
 from app.community_db import PROFILE_FIELDS, delete_account, get_or_create_user, update_profile
 from app.profile_schemas import Achievement, ExperienceEntry, ProfileData, ProfileUpdateRequest, ProjectEntry
@@ -32,13 +33,13 @@ def _row_to_profile(row) -> ProfileData:
 
 
 @router.get("", response_model=ProfileData)
-async def get_profile(device_id: str) -> ProfileData:
+def get_profile(device_id: str) -> ProfileData:
     user = get_or_create_user(device_id)
     return _row_to_profile(user)
 
 
 @router.put("", response_model=ProfileData)
-async def put_profile(request: ProfileUpdateRequest) -> ProfileData:
+def put_profile(request: ProfileUpdateRequest) -> ProfileData:
     fields = request.model_dump(exclude={"device_id"}, exclude_unset=True)
     for key in JSON_FIELDS:
         if key in fields:
@@ -48,9 +49,12 @@ async def put_profile(request: ProfileUpdateRequest) -> ProfileData:
 
 
 @router.delete("")
-async def delete_profile(device_id: str) -> dict:
+def delete_profile(device_id: str) -> dict:
     """Full account deletion — forgets the identity row and everything tied to it (community
     posts/comments/likes/saves/follows, see community_db.delete_account's cascade). No
     confirmation step here; the client (Account & Privacy's delete flow) owns that UX."""
+    if account_subject.get() is not None:
+        raise HTTPException(503, "Full account deletion requires backend admin configuration; no data was deleted")
     delete_account(device_id)
     return {"deleted": True}
+

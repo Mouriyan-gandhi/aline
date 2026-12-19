@@ -53,6 +53,11 @@ class Discussion(BaseModel):
     saved_by_me: bool = False
     topics: list[str] = []
     shares_count: int = 0
+    interview_stage: Optional[str] = Field(default=None, max_length=200)
+    application_route: Optional[str] = Field(default=None, max_length=200)
+    current_status: Optional[str] = Field(default=None, max_length=200)
+    time_at_company: Optional[str] = Field(default=None, max_length=200)
+    experience_role: Optional[str] = Field(default=None, max_length=200)
     is_mine: bool = False
 
 
@@ -67,6 +72,11 @@ class CreateDiscussionRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=5000)
     topics: list[str] = []
+    interview_stage: Optional[str] = Field(default=None, max_length=200)
+    application_route: Optional[str] = Field(default=None, max_length=200)
+    current_status: Optional[str] = Field(default=None, max_length=200)
+    time_at_company: Optional[str] = Field(default=None, max_length=200)
+    experience_role: Optional[str] = Field(default=None, max_length=200)
 
 
 class LikeResponse(BaseModel):
@@ -106,3 +116,4 @@ class NotificationItem(BaseModel):
     post_id: str
     snippet: str = ""
     created_at: str
+

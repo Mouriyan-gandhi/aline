@@ -58,6 +58,9 @@ def _row_to_discussion(row: dict, viewer_id: Optional[str] = None) -> Discussion
         topics=json.loads(row["topics"]) if row["topics"] else [],
         shares_count=row.get("shares_count") or 0,
         is_mine=viewer_id is not None and row["user_id"] == viewer_id,
+        interview_stage=row.get("interview_stage"), application_route=row.get("application_route"),
+        current_status=row.get("current_status"), time_at_company=row.get("time_at_company"),
+        experience_role=row.get("experience_role"),
     )
 
 
@@ -73,17 +76,17 @@ def _row_to_comment(c, viewer_id: Optional[str] = None) -> Comment:
 
 
 @router.get("/categories")
-async def categories() -> list[str]:
+def categories() -> list[str]:
     return CATEGORIES
 
 
 @router.get("/topics")
-async def topics() -> list[str]:
+def topics() -> list[str]:
     return TOPICS
 
 
 @router.post("/identity", response_model=UserIdentity)
-async def identity(request: IdentityRequest) -> UserIdentity:
+def identity(request: IdentityRequest) -> UserIdentity:
     """
     The only way a username is ever created or retrieved — the client never chooses or sends
     one. Idempotent: calling this again with the same device_id returns the same username,
@@ -94,7 +97,7 @@ async def identity(request: IdentityRequest) -> UserIdentity:
 
 
 @router.get("/discussions", response_model=list[Discussion])
-async def get_discussions(
+def get_discussions(
     category: Optional[str] = None,
     sort: str = "newest",
     device_id: Optional[str] = None,
@@ -113,19 +116,22 @@ async def get_discussions(
 
 
 @router.post("/discussions", response_model=Discussion)
-async def post_discussion(request: CreateDiscussionRequest) -> Discussion:
+def post_discussion(request: CreateDiscussionRequest) -> Discussion:
     if request.category not in CATEGORIES:
         raise HTTPException(400, f"Unknown category. Must be one of: {CATEGORIES}")
     user = get_or_create_user(request.device_id)
     discussion_id = create_discussion(
-        user["id"], request.category, request.company, request.title, request.body, topics=request.topics
+        user["id"], request.category, request.company, request.title, request.body, topics=request.topics,
+        interview_stage=request.interview_stage, application_route=request.application_route,
+        current_status=request.current_status, time_at_company=request.time_at_company,
+        experience_role=request.experience_role
     )
     row = get_discussion(discussion_id, user["id"])
     return _row_to_discussion(row, user["id"])
 
 
 @router.get("/discussions/{discussion_id}", response_model=DiscussionDetail)
-async def get_discussion_detail(discussion_id: str, device_id: Optional[str] = None) -> DiscussionDetail:
+def get_discussion_detail(discussion_id: str, device_id: Optional[str] = None) -> DiscussionDetail:
     viewer = get_or_create_user(device_id) if device_id else None
     data = get_discussion(discussion_id, viewer["id"] if viewer else None)
     if data is None:
@@ -136,7 +142,7 @@ async def get_discussion_detail(discussion_id: str, device_id: Optional[str] = N
 
 
 @router.post("/discussions/{discussion_id}/comments", response_model=Comment)
-async def post_comment(discussion_id: str, request: CreateCommentRequest) -> Comment:
+def post_comment(discussion_id: str, request: CreateCommentRequest) -> Comment:
     user = get_or_create_user(request.device_id)
     row = add_comment(discussion_id, user["id"], request.body, request.parent_id)
     if row is None:
@@ -145,7 +151,7 @@ async def post_comment(discussion_id: str, request: CreateCommentRequest) -> Com
 
 
 @router.delete("/comments/{comment_id}")
-async def remove_comment(comment_id: str, device_id: str) -> dict:
+def remove_comment(comment_id: str, device_id: str) -> dict:
     user = get_or_create_user(device_id)
     result = delete_comment(comment_id, user["id"])
     if result is None:
@@ -156,7 +162,7 @@ async def remove_comment(comment_id: str, device_id: str) -> dict:
 
 
 @router.post("/comments/{comment_id}/like", response_model=LikeResponse)
-async def like_comment(comment_id: str, device_id: str) -> LikeResponse:
+def like_comment(comment_id: str, device_id: str) -> LikeResponse:
     user = get_or_create_user(device_id)
     liked = toggle_comment_like(comment_id, user["id"])
     if liked is None:
@@ -165,7 +171,7 @@ async def like_comment(comment_id: str, device_id: str) -> LikeResponse:
 
 
 @router.post("/discussions/{discussion_id}/share", response_model=ShareResponse)
-async def share_discussion(discussion_id: str) -> ShareResponse:
+def share_discussion(discussion_id: str) -> ShareResponse:
     count = increment_share(discussion_id)
     if count is None:
         raise HTTPException(404, "Discussion not found")
@@ -173,7 +179,7 @@ async def share_discussion(discussion_id: str) -> ShareResponse:
 
 
 @router.get("/companies", response_model=list[CompanyCommunity])
-async def get_companies(device_id: Optional[str] = None) -> list[CompanyCommunity]:
+def get_companies(device_id: Optional[str] = None) -> list[CompanyCommunity]:
     """Every company in the job-source registry plus any company someone posted about or
     follows — so a company community exists for each employer the feed shows, with real
     follower/post counts (zero is a real number, not a placeholder)."""
@@ -196,13 +202,13 @@ async def get_companies(device_id: Optional[str] = None) -> list[CompanyCommunit
 
 
 @router.get("/notifications", response_model=list[NotificationItem])
-async def get_notifications(device_id: str) -> list[NotificationItem]:
+def get_notifications(device_id: str) -> list[NotificationItem]:
     user = get_or_create_user(device_id)
     return [NotificationItem(**row) for row in list_notifications(user["id"])]
 
 
 @router.post("/discussions/{discussion_id}/like", response_model=LikeResponse)
-async def like_discussion(discussion_id: str, device_id: str) -> LikeResponse:
+def like_discussion(discussion_id: str, device_id: str) -> LikeResponse:
     user = get_or_create_user(device_id)
     liked = toggle_like(discussion_id, user["id"])
     if liked is None:
@@ -211,7 +217,7 @@ async def like_discussion(discussion_id: str, device_id: str) -> LikeResponse:
 
 
 @router.post("/discussions/{discussion_id}/save", response_model=SavedResponse)
-async def save_discussion(discussion_id: str, device_id: str) -> SavedResponse:
+def save_discussion(discussion_id: str, device_id: str) -> SavedResponse:
     saved = toggle_saved_post(device_id, discussion_id)
     if saved is None:
         raise HTTPException(404, "Discussion not found")
@@ -219,16 +225,17 @@ async def save_discussion(discussion_id: str, device_id: str) -> SavedResponse:
 
 
 @router.get("/saved", response_model=list[str])
-async def get_saved_discussion_ids(device_id: str) -> list[str]:
+def get_saved_discussion_ids(device_id: str) -> list[str]:
     return list_saved_post_ids(device_id)
 
 
 @router.get("/following", response_model=list[str])
-async def get_followed_companies(device_id: str) -> list[str]:
+def get_followed_companies(device_id: str) -> list[str]:
     return list_followed_companies(device_id)
 
 
 @router.post("/following/{company}", response_model=FollowedResponse)
-async def follow_company(company: str, device_id: str) -> FollowedResponse:
+def follow_company(company: str, device_id: str) -> FollowedResponse:
     following = toggle_followed_company(device_id, company)
     return FollowedResponse(following=following)
+

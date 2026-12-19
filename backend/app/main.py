@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import time
 from typing import Optional
 
@@ -10,6 +11,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
+from app.auth import AccountAuthMiddleware
+from app.database import is_postgres
+from starlette.concurrency import run_in_threadpool
 from app.adapters import amazon, ashby, greenhouse, lever, smartrecruiters, workable, workday, workday_sitemap
 from app.community import router as community_router
 from app.community_db import (
@@ -42,6 +46,7 @@ app.add_middleware(
 # The job feed is ~12 MB of JSON uncompressed, ~1.8 MB gzipped — every client refresh paid
 # the full 12 MB before this. URLSession and browsers decompress transparently.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(AccountAuthMiddleware)
 
 app.include_router(community_router)
 app.include_router(profile_router)
@@ -79,6 +84,8 @@ PLATFORM_CONCURRENCY = {
     "greenhouse": 15, "lever": 15, "ashby": 15,
     "smartrecruiters": 15, "workable": 3, "workday_sitemap": 8,
 }
+
+INITIAL_JOBS_TIMEOUT_SECONDS = 450
 
 CACHE_TTL_SECONDS = 10 * 60  # periodic refresh, not re-scraped on every request
 
@@ -127,6 +134,21 @@ class JobsCache:
 cache = JobsCache()
 
 
+def publish_initial_jobs(jobs: list[Job]) -> None:
+    """Make the initial feed usable before the slowest company finishes its scrape.
+
+    Warm refreshes retain the previous complete snapshot until the normal final merge.
+    Only newly arrived jobs are enriched; stable IDs prevent duplicates between batches.
+    """
+    if cache.last_refreshed != 0:
+        return
+    for job in jobs:
+        cache.jobs_by_id[job.id] = enrich(job)
+    if cache.jobs_by_id:
+        cache.jobs = list(cache.jobs_by_id.values())
+        cache.ready_event.set()
+
+
 async def scrape_all() -> dict[tuple, tuple[list[Job], bool]]:
     """
     Every active platform (including workday_sitemap) tolerates real concurrency — see
@@ -149,7 +171,9 @@ async def scrape_all() -> dict[tuple, tuple[list[Job], bool]]:
         sem = sems.get(company["platform"], asyncio.Semaphore(10))
         async with sem:
             try:
-                return key, await adapter(company, client), True
+                jobs = await adapter(company, client)
+                publish_initial_jobs(jobs)
+                return key, jobs, True
             except Exception as exc:  # noqa: BLE001 — one bad source shouldn't break the rest
                 logger.warning("Scrape failed for %s (%s): %s", company["name"], company["platform"], exc)
                 return key, [], False
@@ -164,6 +188,8 @@ async def refresh_cache():
     if cache.refreshing:
         return
     cache.refreshing = True
+    if not cache.jobs:
+        cache.ready_event.clear()
     started = time.time()
     try:
         results = await scrape_all()
@@ -209,6 +235,8 @@ async def refresh_cache():
         logger.error("Cache refresh failed: %s", exc)
     finally:
         cache.refreshing = False
+        # Wake waiters on failures too, so requests receive a retryable error.
+        cache.ready_event.set()
 
 
 @app.on_event("startup")
@@ -224,13 +252,24 @@ async def on_startup():
 async def root():
     return {
         "service": "aline-backend",
+        "auth_mode": os.environ.get("ALINE_AUTH_MODE", "supabase"),
+        "data_store": "postgresql" if is_postgres() else "sqlite-development",
         "try": ["/health", "/jobs", "/companies", "/community/discussions", "/interview/questions", "/profile"],
     }
 
 
 @app.get("/health")
-async def health():
-    return {"status": "ok"}
+def health():
+    if is_postgres():
+        from app.community_db import _connection
+        try:
+            with _connection() as connection:
+                connection.execute("SET LOCAL statement_timeout TO '2s'")
+                connection.execute("SELECT 1").fetchone()
+        except Exception:
+            raise HTTPException(503, "Database temporarily unavailable")
+    return {"status": "ok", "auth_mode": os.environ.get("ALINE_AUTH_MODE", "supabase"),
+            "data_store": "postgresql" if is_postgres() else "sqlite-development"}
 
 
 @app.get("/companies")
@@ -261,7 +300,12 @@ async def get_jobs(request: Request, response: Response):
     if not cache.jobs:
         if not cache.refreshing:
             asyncio.create_task(refresh_cache())
-        await cache.ready_event.wait()
+        try:
+            await asyncio.wait_for(cache.ready_event.wait(), timeout=INITIAL_JOBS_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise HTTPException(503, "Job feed is still initializing; retry shortly", headers={"Retry-After": "30"})
+        if cache.last_error and not cache.jobs:
+            raise HTTPException(503, "Job feed is temporarily unavailable", headers={"Retry-After": "30"})
     elif cache.is_stale():
         asyncio.create_task(refresh_cache())  # serve stale cache, refresh in background
     # The feed only changes when the cache refreshes (every CACHE_TTL_SECONDS at most), so a
@@ -291,7 +335,7 @@ class JobMarkRequest(BaseModel):
 
 
 @app.get("/jobs/marks", response_model=list[JobMark])
-async def get_job_marks(device_id: str) -> list[JobMark]:
+def get_job_marks(device_id: str) -> list[JobMark]:
     user = get_or_create_user(device_id)
     marks = []
     for row in list_job_marks(user["id"]):
@@ -306,7 +350,7 @@ async def get_job_marks(device_id: str) -> list[JobMark]:
 
 
 @app.put("/jobs/{job_id}/mark", response_model=JobMark)
-async def put_job_mark(job_id: str, request: JobMarkRequest) -> JobMark:
+def put_job_mark(job_id: str, request: JobMarkRequest) -> JobMark:
     """Partial update: send `liked` and/or `applied`; omitted fields keep their current value."""
     if request.liked is None and request.applied is None:
         raise HTTPException(400, "Send liked and/or applied")
@@ -350,12 +394,19 @@ async def get_recommendations(device_id: str) -> RecommendationsResponse:
     if not cache.jobs:
         if not cache.refreshing:
             asyncio.create_task(refresh_cache())
-        await cache.ready_event.wait()
-    user = _user_features(device_id)
-    return RecommendationsResponse(
-        results=[Recommendation(**r) for r in recommend(cache.jobs, user)],
-        dismissed_job_ids=sorted(user.dismissed_ids),
-    )
+        try:
+            await asyncio.wait_for(cache.ready_event.wait(), timeout=INITIAL_JOBS_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise HTTPException(503, "Job feed is still initializing; retry shortly", headers={"Retry-After": "30"})
+        if cache.last_error and not cache.jobs:
+            raise HTTPException(503, "Job feed is temporarily unavailable", headers={"Retry-After": "30"})
+    def calculate():
+        user = _user_features(device_id)
+        return RecommendationsResponse(
+            results=[Recommendation(**r) for r in recommend(cache.jobs, user)],
+            dismissed_job_ids=sorted(user.dismissed_ids),
+        )
+    return await run_in_threadpool(calculate)
 
 
 class DismissRequest(BaseModel):
@@ -364,7 +415,7 @@ class DismissRequest(BaseModel):
 
 
 @app.put("/jobs/{job_id}/dismiss")
-async def put_job_dismissal(job_id: str, request: DismissRequest) -> dict:
+def put_job_dismissal(job_id: str, request: DismissRequest) -> dict:
     """"Not relevant" — hides the job for this user and steers their recommendations.
     dismissed=false undoes it."""
     user = get_or_create_user(request.device_id)
@@ -378,3 +429,4 @@ def _count_by_platform(companies: list[dict]) -> dict:
     for c in companies:
         counts[c["platform"]] = counts.get(c["platform"], 0) + 1
     return counts
+

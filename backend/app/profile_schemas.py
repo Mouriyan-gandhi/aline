@@ -32,6 +32,7 @@ class Achievement(BaseModel):
 
 
 class ProfileData(BaseModel):
+    onboarding_completed: bool = False
     username: str  # the Community anonymous handle — echoed for convenience, never editable here
     avatar: Optional[str] = None
     name: Optional[str] = None
@@ -56,6 +57,7 @@ class ProfileData(BaseModel):
 
 
 class ProfileUpdateRequest(BaseModel):
+    onboarding_completed: Optional[bool] = None
     device_id: str = Field(min_length=1)
     name: Optional[str] = None
     education: Optional[str] = None
@@ -74,3 +76,4 @@ class ProfileUpdateRequest(BaseModel):
     bio: Optional[str] = None
     achievements: Optional[list[Achievement]] = None
     preferences: Optional[dict[str, Any]] = None
+
