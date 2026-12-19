@@ -22,3 +22,6 @@ The latest live acceptance result is recorded in Render-deployment.md. Setup and
 
 
 Certificate autofill update: local PDF/image extraction now fills supported title/issuer/issue-date/credential URL fields in the existing editor, with protected edits and explicit Save. Focused real text-PDF tests pass; actual Vision OCR and newest full Xcode build remain device/user acceptance checks. See Certificate-extraction.md.
+
+
+Company identity update: all company badges prefer explicitly matched/loadable bundled logos, otherwise stable monograms or a building symbol for missing names. Tailored resume cards now use the same component. Registry, asset, native typecheck and visual render checks passed; see Company-badges.md.

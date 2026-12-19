@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory(prefix='aline-contract-') as tmp:
             export_sources = vm_sources[:-1] + [frontend / 'Tests/ResumePDFExportSmoke.swift']
             auth_sources = vm_sources[:-1] + [frontend / 'Tests/AuthSmoke.swift']
             ai_sources = vm_sources[:-1] + [frontend / 'Tests/OnDeviceAISmoke.swift']
-            for name, sources in [('contracts', contract_sources), ('viewmodels', vm_sources), ('request-state', state_sources), ('resume-upload', upload_sources), ('pdf-export', export_sources), ('auth', auth_sources), ('on-device-ai', ai_sources), ('resume-analysis', vm_sources[:-1] + [frontend / 'Tests/ResumeAnalysisSmoke.swift']), ('certificate-analysis', [app / 'Services/CertificateAnalysis.swift', frontend / 'Tests/CertificateAnalysisSmoke.swift'])]:
+            for name, sources in [('contracts', contract_sources), ('viewmodels', vm_sources), ('request-state', state_sources), ('resume-upload', upload_sources), ('pdf-export', export_sources), ('auth', auth_sources), ('on-device-ai', ai_sources), ('resume-analysis', vm_sources[:-1] + [frontend / 'Tests/ResumeAnalysisSmoke.swift']), ('certificate-analysis', [app / 'Services/CertificateAnalysis.swift', frontend / 'Tests/CertificateAnalysisSmoke.swift']), ('company-identity', [app / 'Services/CompanyIdentity.swift', frontend / 'Tests/CompanyIdentitySmoke.swift'])]:
                 executable = scratch / name
                 subprocess.run(common + [str(p) for p in sources] + ['-o', str(executable)], env=env, check=True)
                 run_env = dict(env)

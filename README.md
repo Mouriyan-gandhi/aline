@@ -70,3 +70,6 @@ The hosted backend currently runs commit 2f00e6d from this integration branch. A
 
 
 The focused certificate suite passed with an actual synthetic text PDF. Real image OCR remains a device check because Vision is unavailable in this command-line session. This update has no backend changes and does not deploy a new service.
+
+
+Company badges now prefer explicitly matched bundled logos and give every remaining company a stable monogram fallback. This is local/offline and preserves card layout. See [badge implementation and validation](docs/Company-badges.md).

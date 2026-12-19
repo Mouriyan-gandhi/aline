@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 // MARK: - Keyboard Dismissal
 /// Single-line text fields: the return key submits and closes the keyboard.
@@ -310,66 +315,17 @@ public struct GoogleGView: View {
     }
 }
 
-// MARK: - Company Brand Logo Asset Resolver
+// MARK: - Company Logo and Fallback Identity
 public func companyLogoAsset(for companyName: String) -> String? {
-    let name = companyName.lowercased().replacingOccurrences(of: " ", with: "")
-    if name.contains("apple") { return "company_apple" }
-    if name.contains("google") { return "company_google" }
-    if name.contains("flipkart") { return "company_flipkart" }
-    if name.contains("ola") { return "company_ola" }
-    if name.contains("microsoft") { return "company_microsoft" }
-    if name.contains("meta") { return "company_meta" }
-    if name.contains("facebook") { return "company_facebook" }
-    if name.contains("amazon") { return "company_amazon" }
-    if name.contains("netflix") { return "company_netflix" }
-    if name.contains("spotify") { return "company_spotify" }
-    if name.contains("uber") { return "company_uber" }
-    if name.contains("airbnb") { return "company_airbnb" }
-    if name.contains("swiggy") { return "company_swiggy" }
-    if name.contains("zomato") { return "company_zomato" }
-    if name.contains("cred") { return "company_cred" }
-    if name.contains("razorpay") { return "company_razorpay" }
-    if name.contains("phonepe") { return "company_phonepe" }
-    if name.contains("stripe") { return "company_stripe" }
-    if name.contains("figma") { return "company_figma" }
-    if name.contains("notion") { return "company_notion" }
-    if name.contains("github") { return "company_github" }
-    if name.contains("openai") { return "company_openai" }
-    if name.contains("anthropic") { return "company_anthropic" }
-    if name.contains("databricks") { return "company_databricks" }
-    if name.contains("snowflake") { return "company_snowflake" }
-    if name.contains("nvidia") { return "company_nvidia" }
-    if name.contains("linear") { return "company_linear" }
-    if name.contains("adobe") { return "company_adobe" }
-    if name.contains("canva") { return "company_canva" }
-    if name.contains("atlassian") { return "company_atlassian" }
-    if name.contains("goldman") { return "company_goldmansachs" }
-    if name.contains("jpmorgan") || name.contains("morgan") { return "company_jpmorgan" }
-    if name.contains("citadel") { return "company_citadel" }
-    if name.contains("zepto") { return "company_zepto" }
-    if name.contains("janestreet") || name.contains("jane") { return "company_janestreet" }
-    if name.contains("meesho") { return "company_meesho" }
-    if name.contains("groww") { return "company_groww" }
-    if name.contains("zerodha") { return "company_zerodha" }
-    if name.contains("discord") { return "company_discord" }
-    if name.contains("duolingo") { return "company_duolingo" }
-    if name.contains("linkedin") { return "company_linkedin" }
-    if name.contains("salesforce") { return "company_salesforce" }
-    if name.contains("cloudflare") { return "company_cloudflare" }
-    if name.contains("supabase") { return "company_supabase" }
-    if name.contains("vercel") { return "company_vercel" }
-    if name.contains("browserstack") { return "company_browserstack" }
-    if name.contains("retool") { return "company_retool" }
-    if name.contains("hasura") { return "company_hasura" }
-    if name.contains("postman") { return "company_postman" }
-    if name.contains("palantir") { return "company_palantir" }
-    if name.contains("cisco") { return "company_cisco" }
-    if name.contains("intel") { return "company_intel" }
-    if name.contains("amd") { return "company_amd" }
-    return nil
+    guard let name = CompanyIdentity.assetName(for: companyName) else { return nil }
+    #if canImport(UIKit)
+    guard UIImage(named: name) != nil else { return nil }
+    #elseif canImport(AppKit)
+    guard NSImage(named: name) != nil else { return nil }
+    #endif
+    return name
 }
 
-// MARK: - Company Brand Logo Component (Authentic Image Assets from Reference Sheets)
 public struct CompanyLogoBadge: View {
     public let companyName: String
     public let size: CGFloat
@@ -381,107 +337,45 @@ public struct CompanyLogoBadge: View {
         self.isSquircle = isSquircle
     }
 
-    public var body: some View {
-        if let assetName = companyLogoAsset(for: companyName) {
-            ZStack {
-                if isSquircle {
-                    Image(assetName)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: size, height: size)
-                        .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                                .stroke(Color.black.opacity(0.08), lineWidth: 1)
-                        )
-                } else {
-                    Image(assetName)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: size, height: size)
-                        .clipShape(Circle())
-                        .overlay(
-                            Circle()
-                                .stroke(Color.black.opacity(0.08), lineWidth: 1)
-                        )
-                }
-            }
-            .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
-        } else {
-            let lower = companyName.lowercased().replacingOccurrences(of: " ", with: "")
-            if lower.contains("tcs") || lower.contains("tata") {
-                ZStack {
-                    RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                        .fill(Color.white)
-                        .frame(width: size, height: size)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                                .stroke(Color.black.opacity(0.08), lineWidth: 1)
-                        )
-                    Text("tcs")
-                        .font(.system(size: size * 0.38, weight: .bold, design: .rounded))
-                        .foregroundColor(Color(white: 0.22))
-                }
-                .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
-            } else if lower.contains("infosys") {
-                ZStack {
-                    RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                        .fill(Color.white)
-                        .frame(width: size, height: size)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                                .stroke(Color.black.opacity(0.08), lineWidth: 1)
-                        )
-                    Text("Infosys")
-                        .font(.system(size: size * 0.24, weight: .heavy, design: .default))
-                        .foregroundColor(Color(red: 0.05, green: 0.44, blue: 0.78))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 2)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3)
-                                .stroke(Color(red: 0.05, green: 0.44, blue: 0.78).opacity(0.4), lineWidth: 0.8)
-                        )
-                }
-                .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
-            } else if lower.contains("wells") {
-                ZStack {
-                    RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                        .fill(Color(red: 0.78, green: 0.08, blue: 0.12))
-                        .frame(width: size, height: size)
-                    VStack(spacing: 0.5) {
-                        Text("WELLS")
-                            .font(.system(size: size * 0.19, weight: .black, design: .serif))
-                        Text("FARGO")
-                            .font(.system(size: size * 0.19, weight: .black, design: .serif))
-                    }
-                    .foregroundColor(.white)
-                }
-                .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
-            } else {
-                // Fallback for unlisted companies
-                ZStack {
-                    if isSquircle {
-                        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                            .fill(Color.white)
-                            .frame(width: size, height: size)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                                    .stroke(Color.black.opacity(0.08), lineWidth: 1)
-                            )
-                    } else {
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: size, height: size)
-                            .overlay(Circle().stroke(Color.black.opacity(0.08), lineWidth: 1))
-                    }
+    private var fallbackColor: Color {
+        let palette = [AlineTheme.cardSkyBlue, AlineTheme.cardMint, AlineTheme.cardLavender,
+                       AlineTheme.cardPeach, AlineTheme.cardYellow, AlineTheme.cardCoral]
+        return palette[CompanyIdentity.paletteIndex(for: companyName)]
+    }
 
-                    Text(String(companyName.prefix(1)).uppercased())
-                        .font(.system(size: size * 0.44, weight: .bold, design: .rounded))
+    private var shape: AnyShape {
+        isSquircle ? AnyShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)) : AnyShape(Circle())
+    }
+
+    public var body: some View {
+        ZStack {
+            if let name = companyLogoAsset(for: companyName) {
+                Image(name)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+            } else {
+                shape.fill(fallbackColor)
+                if let initials = CompanyIdentity.monogram(for: companyName) {
+                    Text(initials)
+                        .font(.system(size: size * (initials.count > 2 ? 0.30 : 0.38), weight: .bold, design: .rounded))
+                        .foregroundColor(AlineTheme.inkPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(size * 0.1)
+                } else {
+                    Image(systemName: "building.2.fill")
+                        .font(.system(size: size * 0.42, weight: .semibold))
                         .foregroundColor(AlineTheme.inkPrimary)
                 }
-                .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
             }
         }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay(shape.stroke(Color.black.opacity(0.08), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(companyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Company" : companyName)
     }
 }
 
@@ -1025,13 +919,15 @@ public struct StackedResumeCard: View {
             // Header Row: Folder / Company Icon, Resume Title, and Diagonal Arrow Button
             HStack(alignment: .center) {
                 HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: 40, height: 40)
-                        Image(systemName: resume.targetCompanySymbol ?? "doc.text.fill")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(AlineTheme.inkPrimary)
+                    if let company = resume.targetCompany, !company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        CompanyLogoBadge(companyName: company, size: 40, isSquircle: false)
+                    } else {
+                        ZStack {
+                            Circle().fill(Color.white).frame(width: 40, height: 40)
+                            Image(systemName: "doc.text.fill")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(AlineTheme.inkPrimary)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
