@@ -1,4 +1,6 @@
 import asyncio
+import gzip
+import io
 import json
 import logging
 import os
@@ -9,6 +11,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.auth import AccountAuthMiddleware
@@ -113,6 +116,9 @@ class JobsCache:
         self.last_refreshed: float = 0
         self.last_error: Optional[str] = None
         self.refreshing = False
+        self.feed_lock = None  # created on the serving event loop, not during import
+        self.feed_version = None
+        self.feed_gzip = None
         # Lets a request that arrives while the very first scrape is still in flight
         # (e.g. right after startup) actually wait for it, instead of racing it and
         # returning an empty list — the bug that shipped first: 0 jobs within 10ms of the
@@ -162,6 +168,8 @@ async def scrape_all() -> dict[tuple, tuple[list[Job], bool]]:
     outright failed, so a failure never gets merged in as if it were real "zero jobs" data.
     """
     sems = {platform: asyncio.Semaphore(n) for platform, n in PLATFORM_CONCURRENCY.items()}
+    # Free compute has 0.1 CPU: bound simultaneous response parsing across platforms.
+    total = asyncio.Semaphore(int(os.environ.get("ALINE_MAX_CONCURRENT_COMPANIES", "4" if os.environ.get("RENDER") else "32")))
 
     async def scrape_one(company: dict, client: httpx.AsyncClient) -> tuple[tuple, list[Job], bool]:
         key = _company_key(company)
@@ -169,7 +177,7 @@ async def scrape_all() -> dict[tuple, tuple[list[Job], bool]]:
         if adapter is None:
             return key, [], True  # unroutable platform, not a failure — genuinely nothing to show
         sem = sems.get(company["platform"], asyncio.Semaphore(10))
-        async with sem:
+        async with sem, total:
             try:
                 jobs = await adapter(company, client)
                 publish_initial_jobs(jobs)
@@ -288,6 +296,24 @@ async def companies_status():
     }
 
 
+def _job_json_parts(jobs):
+    yield b"["
+    for index, job in enumerate(jobs):
+        if index:
+            yield b","
+        yield job.model_dump_json().encode("utf-8")
+    yield b"]"
+
+
+def _compress_jobs(jobs):
+    # Incremental encoding avoids building a second large list/dict/JSON tree.
+    output = io.BytesIO()
+    with gzip.GzipFile(fileobj=output, mode="wb", compresslevel=3, mtime=0) as compressed:
+        for part in _job_json_parts(jobs):
+            compressed.write(part)
+    return output.getvalue()
+
+
 @app.get("/jobs", response_model=list[Job])
 async def get_jobs(request: Request, response: Response):
     """
@@ -313,9 +339,21 @@ async def get_jobs(request: Request, response: Response):
     etag = f'"{int(cache.last_refreshed)}-{len(cache.jobs)}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
-    response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-cache"  # always revalidate, reuse when unchanged
-    return cache.jobs
+    headers = {"ETag": etag, "Cache-Control": "no-cache", "Vary": "Accept-Encoding"}
+    if "gzip" not in request.headers.get("accept-encoding", "").lower():
+        return StreamingResponse(_job_json_parts(cache.jobs), media_type="application/json", headers=headers)
+    if cache.feed_lock is None:
+        cache.feed_lock = asyncio.Lock()
+    async with cache.feed_lock:
+        version = f'"{int(cache.last_refreshed)}-{len(cache.jobs)}"'
+        if cache.feed_version != version:
+            snapshot = cache.jobs
+            payload = await run_in_threadpool(_compress_jobs, snapshot)
+            cache.feed_gzip = payload
+            cache.feed_version = version
+        headers["ETag"] = cache.feed_version
+        headers["Content-Encoding"] = "gzip"
+        return Response(content=cache.feed_gzip, media_type="application/json", headers=headers)
 
 
 class JobMark(BaseModel):

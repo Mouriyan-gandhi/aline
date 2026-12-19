@@ -63,6 +63,42 @@ class IntegrationTests(unittest.TestCase):
         self.request('PUT', '/jobs/test-job/dismiss', json={'device_id': 'alice', 'dismissed': True})
         self.assertIn('test-job', self.request('GET', '/recommendations', params={'device_id': 'alice'})['dismissed_job_ids'])
 
+    def test_job_feed_compression_streaming_and_etag_cache(self):
+        import asyncio
+        import httpx
+        import threading
+        self.request('GET', '/jobs')
+        original = main._compress_jobs
+        started, release = threading.Event(), threading.Event()
+        def slow_compress(jobs):
+            started.set()
+            release.wait(5)
+            return original(jobs)
+        async def exercise():
+            # Separate ASGI requests share an event loop: health must finish while
+            # serialization/compression is still blocked in the worker thread.
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://testserver') as client:
+                feed = asyncio.create_task(client.get('/jobs', headers={'Accept-Encoding': 'gzip'}))
+                try:
+                    while not started.is_set(): await asyncio.sleep(0.01)
+                    health = await asyncio.wait_for(client.get('/health'), timeout=1)
+                    self.assertEqual(health.status_code, 200)
+                finally:
+                    release.set()
+                return await feed
+        main.cache.feed_version = None
+        previous_loop = asyncio.get_event_loop()
+        try:
+            with patch.object(main, '_compress_jobs', slow_compress): compressed = asyncio.run(exercise())
+        finally:
+            asyncio.set_event_loop(previous_loop)
+        self.assertEqual(compressed.json()[0]['id'], 'test-job')
+        self.assertEqual(compressed.headers['content-encoding'], 'gzip')
+        with patch.object(main, '_compress_jobs', side_effect=AssertionError('unchanged feed was recompressed')):
+            self.assertEqual(self.client.get('/jobs', headers={'Accept-Encoding':'gzip'}).json(), compressed.json())
+        self.assertEqual(self.client.get('/jobs', headers={'Accept-Encoding':'identity'}).json(), compressed.json())
+        self.assertEqual(self.client.get('/jobs', headers={'If-None-Match':compressed.headers['etag']}).status_code,304)
+
     def test_community_nested_comments_notifications_and_permissions(self):
         post = self.request('POST', '/community/discussions', json={'device_id': 'alice', 'category': 'General Discussion', 'company': 'Test Company', 'title': 'Preparation', 'body': 'A question about careers', 'topics': ['Career advice']})
         path = '/community/discussions/' + post['id']
