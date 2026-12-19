@@ -10,7 +10,6 @@ public struct JobDetailView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var selectedTab: DetailTab = .overview
-    @State private var showingNotRelevantConfirm: Bool = false
     @State private var showingApplyConfirmation: Bool = false
     /// Set when the user leaves for the company site; asked "Did you apply?" when they come back
     @State private var awaitingApplyCheck: Bool = false
@@ -58,20 +57,6 @@ public struct JobDetailView: View {
                         .alineGlassCircleButton()
 
                         Spacer()
-
-                        // "Not relevant": hides the job and steers recommendations away from similar ones
-                        Button {
-                            showingNotRelevantConfirm = true
-                        } label: {
-                            Image(systemName: "hand.thumbsdown")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundColor(AlineTheme.inkPrimary)
-                                .frame(width: 40, height: 40)
-                            .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .alineGlassCircleButton()
-                        .accessibilityLabel("Not relevant")
 
                         Button {
                             withAnimation(AlineTheme.fastSpring) {
@@ -173,7 +158,7 @@ public struct JobDetailView: View {
                     .padding(.horizontal, 24)
                     .padding(.top, 4)
 
-                    Spacer(minLength: 120) // Room for sticky Apply button
+                    Spacer(minLength: 120) // Room for sticky bottom CTA button
                 }
             }
 .scrollDismissesKeyboard(.interactively)
@@ -188,30 +173,49 @@ public struct JobDetailView: View {
             }
             }
 
-            // Sticky Bottom Action Bar with "Apply on Company Site"
+            // Sticky Bottom Action Bar:
+            // - Applied jobs: bold dark "Prepare for this Interview"
+            // - Not yet applied: bold dark "Apply on Company Site"
             VStack(spacing: 0) {
                 VStack {
-                    Button {
-                        // Don't assume they applied: ask when they come back from the company site
-                        if let url = URL(string: liveOpportunity.externalCareersURL) {
-                            awaitingApplyCheck = true
-                            openURL(url)
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if liveOpportunity.isApplied {
-                                Image(systemName: "checkmark.circle.fill")
+                    if liveOpportunity.isApplied {
+                        Button {
+                            dismiss()
+                            withAnimation(AlineTheme.tabSpring) {
+                                navViewModel.openInterviewPrep(for: liveOpportunity)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 16, weight: .bold))
+                                Text("Prepare for this Interview")
                                     .font(.system(size: 16, weight: .bold))
                             }
-                            Text(liveOpportunity.isApplied ? "Applied" : "Apply on Company Site")
-                                .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 56)
+                            .alineGlassCapsule(selected: true)
+                            .contentShape(Capsule())
                         }
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 56)
-                        .alineGlassCapsule(selected: true)
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            // Don't assume they applied: ask when they come back from the company site
+                            if let url = URL(string: liveOpportunity.externalCareersURL) {
+                                awaitingApplyCheck = true
+                                openURL(url)
+                            }
+                        } label: {
+                            Text("Apply on Company Site")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 56)
+                                .alineGlassCapsule(selected: true)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 12)
@@ -244,16 +248,6 @@ public struct JobDetailView: View {
                 }
             }
         }
-        // On-device AI: sections for postings that couldn't be split, and keyword gaps vs. the profile
-        .task(id: opportunity.id) { await viewModel.enrichDetail(for: opportunity.id) }
-        .confirmationDialog("Not relevant for you?", isPresented: $showingNotRelevantConfirm, titleVisibility: .visible) {
-            Button("Hide this job", role: .destructive) {
-                viewModel.dismissJob(liveOpportunity.id)
-                dismiss()
-            }
-        } message: {
-            Text("We'll hide it and show you fewer roles like it.")
-        }
         .alert(applyPromptTitle, isPresented: $showingDidApplyPrompt) {
             Button("Yes, I applied") {
                 withAnimation(AlineTheme.fastSpring) {
@@ -264,6 +258,8 @@ public struct JobDetailView: View {
         } message: {
             Text("We'll move \(liveOpportunity.roleTitle) at \(liveOpportunity.companyName) to your Applied list.")
         }
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
     }
 
     private var applyPromptTitle: String {
@@ -635,7 +631,7 @@ private struct SkillChipFlow: Layout {
 // MARK: - Previews
 #Preview("Job Detail - Ola Intern") {
     JobDetailView(
-        opportunity: .previewSample,
+        opportunity: Opportunity.samples.first(where: { $0.companyName == "Ola" }) ?? Opportunity.samples[0],
         viewModel: DiscoverViewModel(),
         navViewModel: AppNavigationViewModel(),
         resumeViewModel: ResumeViewModel()
@@ -644,7 +640,7 @@ private struct SkillChipFlow: Layout {
 
 #Preview("Job Detail - Google") {
     JobDetailView(
-        opportunity: .previewSample,
+        opportunity: Opportunity.samples.first(where: { $0.companyName == "Google" }) ?? Opportunity.samples[0],
         viewModel: DiscoverViewModel(),
         navViewModel: AppNavigationViewModel(),
         resumeViewModel: ResumeViewModel()

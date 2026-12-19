@@ -13,8 +13,8 @@ team-testing deployment; it does not establish that every app feature is complet
 - ALINE_AUTH_MODE=supabase and SEED_DEMO_QUESTIONS=0.
 - The existing public Supabase URL/publishable key identify the development Auth project.
   SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY can override them.
-- No admin secret is needed for runtime token validation. Full Supabase account deletion
-  remains unavailable until its coordinated implementation is complete.
+- No admin secret is needed for runtime token validation. SUPABASE_SECRET_KEY is configured
+  privately on the backend for coordinated Auth/app-data account deletion with durable retries.
 
 ## Data and migration
 
@@ -44,8 +44,8 @@ verifies database connectivity; verify private routes reject unauthenticated req
 
 ## iOS and free limits
 
-Use the prepared Aline-iOS-integrated Xcode project and the Aline Cloud scheme for hosted
-testing, once its URL is configured. Aline Local retains localhost for Mac simulator work.
+Open Aline-iOS/Aline.xcodeproj and choose the Aline Cloud scheme for hosted
+testing; the shared HTTPS API URL is configured. Aline Local retains localhost for Mac simulator work.
 App appearance and navigation are unchanged by deployment configuration.
 
 Render Free may sleep after 15 minutes without traffic and take about a minute to wake.

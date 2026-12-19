@@ -36,32 +36,25 @@ public enum NotificationCategory: String, CaseIterable {
 
 @MainActor
 public final class AppNavigationViewModel: ObservableObject {
+    private let usesPreviewOverrides: Bool
     @Published public var currentTab: AppTab = .discover
     @Published public var isAuthenticated: Bool
     @Published public var hasCompletedOnboarding: Bool
+    /// Counts sign-ins, new accounts and finished onboarding; the app plays a success haptic on each
+    @Published public private(set) var successFeedback: Int = 0
     @Published public var currentUserFullName: String
     @Published public var currentUserEmail: String
     @Published public var currentUserPhone: String
     @Published public var showNotificationsSheet: Bool = false
     @Published public var notificationsInitialCategory: NotificationCategory = .opportunities
-    @Published public var unreadNotificationsCount: Int = 0 {
-        didSet {
-            // "Mark all read" zeroes the count; remember that for every notification shown
-            if unreadNotificationsCount == 0, oldValue > 0 {
-                readNotificationIDs.formUnion(currentNotificationIDs)
-            }
-        }
-    }
-    /// Notifications opened one by one, or cleared by "Mark all read" — kept across launches
-    @Published public var readNotificationIDs: Set<String> = [] {
-        didSet {
-            UserDefaults.standard.set(Array(readNotificationIDs.suffix(500)), forKey: "readNotificationIDs")
-        }
-    }
-    /// Activity on the user's posts and comments, newest first
     @Published var communityNotifications: [CommunityNotificationItem] = []
-    /// Every notification currently listed (community activity and new matching jobs)
-    private var currentNotificationIDs: Set<String> = []
+    @Published var opportunityNotifications: [OpportunityNoticeDTO] = []
+    var remainingUnreadCount: Int {
+        communityNotifications.filter { $0.isUnread && !readNotificationIDs.contains($0.id) }.count + opportunityNotifications.filter { !$0.isRead && !readNotificationIDs.contains($0.id) }.count
+    }
+    @Published public var unreadNotificationsCount: Int = 0
+    /// Notifications opened one by one; "Mark all read" clears every dot by zeroing the count
+    @Published public var readNotificationIDs: Set<String> = []
 
     public var currentUserFirstName: String {
         currentUserFullName.components(separatedBy: " ").first ?? currentUserFullName
@@ -76,14 +69,38 @@ public final class AppNavigationViewModel: ObservableObject {
     @discardableResult
     public func markNotificationRead(_ id: String, initiallyUnread: Bool) -> Bool {
         let wasUnread = isNotificationUnread(id, initiallyUnread: initiallyUnread)
-        readNotificationIDs.insert(id)
-        if wasUnread {
-            unreadNotificationsCount = max(0, unreadNotificationsCount - 1)
+        BackendSession.shared.write("Read notifications") {
+            try await AlineAPI.markNotificationsRead([id])
+            return {
+                self.readNotificationIDs.insert(id)
+                self.unreadNotificationsCount = self.remainingUnreadCount
+            }
         }
         return wasUnread
     }
+    public func markAllNotificationsRead() {
+        let ids = communityNotifications.map(\.id) + opportunityNotifications.map(\.id)
+        BackendSession.shared.write("Read notifications") {
+            try await AlineAPI.markNotificationsRead(ids)
+            return {
+                self.readNotificationIDs.formUnion(ids)
+                self.unreadNotificationsCount = self.remainingUnreadCount
+            }
+        }
+    }
     @Published public var targetOpportunity: Opportunity? = nil
     @Published public var targetCommunityPost: DiscussionPost? = nil
+    @Published public var targetInterviewOpportunity: Opportunity? = nil
+
+    public func openInterviewPrep(for opportunity: Opportunity) {
+        self.targetInterviewOpportunity = opportunity
+        self.currentTab = .community
+    }
+
+    public func returnToJob(_ opportunity: Opportunity) {
+        self.targetOpportunity = opportunity
+        self.currentTab = .discover
+    }
 
     public func openNotifications(category: NotificationCategory = .opportunities) {
         self.notificationsInitialCategory = category
@@ -95,15 +112,13 @@ public final class AppNavigationViewModel: ObservableObject {
         hasCompletedOnboarding: Bool? = nil
     ) {
         let defaults = UserDefaults.standard
-        let savedAuth = defaults.bool(forKey: "isAuthenticated")
-        let savedOnboarding = defaults.bool(forKey: "hasCompletedOnboarding")
-
-        self.isAuthenticated = isAuthenticated ?? savedAuth
-        self.hasCompletedOnboarding = hasCompletedOnboarding ?? savedOnboarding
-        self.currentUserFullName = defaults.string(forKey: "userFullName") ?? ""
-        self.currentUserEmail = defaults.string(forKey: "userEmail") ?? ""
-        self.currentUserPhone = defaults.string(forKey: "userPhone") ?? ""
-        self.readNotificationIDs = Set(defaults.stringArray(forKey: "readNotificationIDs") ?? [])
+        usesPreviewOverrides = isAuthenticated != nil || hasCompletedOnboarding != nil
+        self.isAuthenticated = isAuthenticated ?? false
+        self.hasCompletedOnboarding = hasCompletedOnboarding ?? false
+        self.currentUserFullName = ""
+        self.currentUserEmail = ""
+        self.currentUserPhone = ""
+        defaults.removeObject(forKey: "userPassword")
 
         // Automatically sync whenever user profile updates anywhere in the app
         NotificationCenter.default.addObserver(
@@ -111,106 +126,131 @@ public final class AppNavigationViewModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let updated = notification.object as? UserProfile else { return }
-            let clean = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !clean.isEmpty else { return }
-            // Delivered on the main queue (queue: .main above)
             MainActor.assumeIsolated {
-                self?.currentUserFullName = clean
+                if let updated = notification.object as? UserProfile {
+                    let clean = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty {
+                        self?.currentUserFullName = clean
+                    }
+                }
             }
         }
     }
 
-    /// An account on this device has already finished onboarding (cleared only by Delete Account)
-    public var hasExistingAccount: Bool {
-        UserDefaults.standard.bool(forKey: "hasCompletedOnboarding")
-    }
-
-    public func login(fullName: String, email: String, phone: String, isNewUser: Bool) {
-        let cleanName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = cleanName.isEmpty ? "Aarav Sharma" : cleanName
-        let resolvedEmail = email.isEmpty ? "aarav.sharma@example.com" : email
-        let resolvedPhone = phone.isEmpty ? "+91 99520 86492" : phone
-
-        self.currentUserFullName = resolvedName
-        self.currentUserEmail = resolvedEmail
-        self.currentUserPhone = resolvedPhone
-        // Signing in (returning users skip onboarding) also starts on the Discover dashboard
-        self.currentTab = .discover
-        self.isAuthenticated = true
-
-        UserDefaults.standard.set(true, forKey: "isAuthenticated")
-        UserDefaults.standard.set(resolvedName, forKey: "userFullName")
-        UserDefaults.standard.set(resolvedEmail, forKey: "userEmail")
-        UserDefaults.standard.set(resolvedPhone, forKey: "userPhone")
-
-        if isNewUser {
-            self.hasCompletedOnboarding = false
-            UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
-        } else {
-            self.hasCompletedOnboarding = true
-            UserDefaults.standard.set(true, forKey: "hasCompletedOnboarding")
+    private func clearPrivateCache() {
+        let defaults = UserDefaults.standard
+        for key in ["isAuthenticated", "hasCompletedOnboarding", "signedInAccountID", "userFullName", "userEmail", "userPhone", "userPassword", "savedLastVisitedQuestionSession", "appliedOpportunityTimestamps", "likedOpportunityIDs", "unlikedSampleOpportunityIDs", "savedUserProfile", "savedUserAchievements", "preferredLocations", "openToAnyLocation", "userLocation", "userBio", "userEducation", "userInstitution", "userGraduationYear", "userLinkedIn", "userGitHub", "userPortfolio"] {
+            defaults.removeObject(forKey: key)
         }
+        currentUserFullName = ""
+        currentUserEmail = ""
+        currentUserPhone = ""
     }
 
-    public func completeOnboarding() {
+    /// Only a real Supabase session and the account's server profile may open the app.
+    @discardableResult
+    public func completeAuthenticatedLogin() async throws -> Bool {
+        _ = try await SupabaseAuth.shared.accessToken()
+        let generation = AuthSessionStorage.shared.generation
+        guard let session = AuthSessionStorage.shared.read() else { throw SignInError.notSignedIn }
+        let dto = try await DeviceIdentity.identityContext.withValue(session.user.id) { try await AlineAPI.profile() }
+        guard generation == AuthSessionStorage.shared.generation,
+              AuthSessionStorage.shared.read()?.user.id == session.user.id else { throw SignInError.sessionChanged }
+        BackendSession.shared.invalidate()
+        NotificationCenter.default.post(name: .backendSessionDidReset, object: nil)
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: "signedInAccountID") != session.user.id { clearPrivateCache() }
+        let profile = UserProfile(dto: dto, fallbackName: session.user.displayName)
+        currentUserFullName = profile.name
+        currentUserEmail = session.user.email ?? ""
+        currentUserPhone = session.user.userMetadata?.phone ?? ""
+        defaults.set(session.user.id, forKey: "signedInAccountID")
+        defaults.set(currentUserFullName, forKey: "userFullName")
+        defaults.set(currentUserEmail, forKey: "userEmail")
+        defaults.set(currentUserPhone, forKey: "userPhone")
+        defaults.set(profile.location, forKey: "userLocation")
+        defaults.set(profile.bio, forKey: "userBio")
+        defaults.set(profile.education, forKey: "userEducation")
+        defaults.set(profile.institution, forKey: "userInstitution")
+        defaults.set(profile.graduationYear, forKey: "userGraduationYear")
+        defaults.set(profile.linkedInURL, forKey: "userLinkedIn")
+        defaults.set(profile.githubURL, forKey: "userGitHub")
+        defaults.set(profile.portfolioURL, forKey: "userPortfolio")
+        defaults.set(try JSONEncoder().encode(profile), forKey: "savedUserProfile")
+        if let preferences = dto.preferences {
+            defaults.set(preferences.preferredLocations, forKey: PreferredLocations.citiesKey)
+            defaults.set(preferences.isOpenToAnyLocation, forKey: PreferredLocations.anyKey)
+        }
+        hasCompletedOnboarding = dto.onboardingCompleted == true
+        defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding")
+        defaults.set(true, forKey: "isAuthenticated")
+        currentTab = .discover
+        isAuthenticated = true
+        successFeedback += 1
+        return !hasCompletedOnboarding
+    }
+
+    public func restoreAuthenticatedSession() async {
+        guard !usesPreviewOverrides, !isAuthenticated, AuthSessionStorage.shared.read() != nil else { return }
+        do { try await completeAuthenticatedLogin() }
+        catch { NSLog("Aline session restoration: %@", error.localizedDescription) }
+    }
+
+    public func completeOnboarding(preferredLocations: [String] = [], openToAnyLocation: Bool = false) {
+        // Remember the cities picked in onboarding; Discover shows jobs there first
+        UserDefaults.standard.set(preferredLocations, forKey: PreferredLocations.citiesKey)
+        UserDefaults.standard.set(openToAnyLocation, forKey: PreferredLocations.anyKey)
         // Always land on the Discover dashboard, not whichever tab was open before signing out
         self.currentTab = .discover
         self.hasCompletedOnboarding = true
         UserDefaults.standard.set(true, forKey: "hasCompletedOnboarding")
+        successFeedback += 1
     }
 
     public func signOut() {
+        let oldSession = AuthSessionStorage.shared.read()
+        let oldToken = oldSession?.accessToken
+        #if canImport(UIKit)
+        PushRegistration.shared.detachForSignOut(session: oldSession)
+        #endif
+        AuthSessionStorage.shared.clear()
+        BackendSession.shared.invalidate()
+        clearPrivateCache()
+        NotificationCenter.default.post(name: .backendSessionDidReset, object: nil)
         self.isAuthenticated = false
-        UserDefaults.standard.set(false, forKey: "isAuthenticated")
-    }
-
-    public func deleteAccount() {
-        // Server first: profile, resumes, posts, comments, likes, saves, follows and job marks
-        // all go with the identity (see backend delete_account). Then this device forgets it.
-        Task { try? await AlineAPI.deleteAccount() }
-        DeviceIdentity.reset()
-
-        let defaults = UserDefaults.standard
-        for key in [
-            "isAuthenticated", "hasCompletedOnboarding", "userFullName", "userEmail", "userPhone",
-            "savedLastVisitedQuestionSession", "savedUserProfile", "savedUserAchievements", "savedCareerPreferences",
-            "userLocation", "userBio", "userEducation", "userInstitution", "userGraduationYear",
-            "userLinkedIn", "userGitHub", "userPortfolio", "readNotificationIDs",
-        ] {
-            defaults.removeObject(forKey: key)
-        }
-
-        self.currentUserFullName = ""
-        self.currentUserEmail = ""
-        self.currentUserPhone = ""
-        self.communityNotifications = []
-        self.readNotificationIDs = []
-        self.unreadNotificationsCount = 0
         self.hasCompletedOnboarding = false
-        self.isAuthenticated = false
+        if let oldToken { Task { await SupabaseAuth.shared.revoke(oldToken) } }
     }
 
-    /// Reloads community activity and recounts unread notifications, including new
-    /// matching jobs (`opportunityIDs`).
-    public func refreshNotifications(opportunityIDs: [String]) async {
-        if let items = try? await AlineAPI.notifications() {
-            communityNotifications = items.map(CommunityNotificationItem.init(dto:))
+    @discardableResult
+    public func deleteAccount() -> Task<Bool, Never> {
+        BackendSession.shared.write("Delete account") {
+            try await AlineAPI.deleteAccount()
+            return { [self] in
+                let defaults = UserDefaults.standard
+                defaults.removeObject(forKey: "isAuthenticated")
+                defaults.removeObject(forKey: "hasCompletedOnboarding")
+                defaults.removeObject(forKey: "userFullName")
+                defaults.removeObject(forKey: "userEmail")
+                defaults.removeObject(forKey: "userPhone")
+                defaults.removeObject(forKey: "userPassword")
+                defaults.removeObject(forKey: "savedLastVisitedQuestionSession")
+                defaults.removeObject(forKey: "appliedOpportunityTimestamps")
+                defaults.removeObject(forKey: "likedOpportunityIDs")
+                defaults.removeObject(forKey: "unlikedSampleOpportunityIDs")
+        
+                AuthSessionStorage.shared.clear()
+                self.currentUserFullName = ""
+                self.currentUserEmail = ""
+                self.currentUserPhone = ""
+                for key in ["savedUserProfile", "savedUserAchievements", "preferredLocations", "openToAnyLocation", "userLocation", "userBio", "userEducation", "userInstitution", "userGraduationYear", "userLinkedIn", "userGitHub", "userPortfolio"] { defaults.removeObject(forKey: key) }
+                DeviceIdentity.reset()
+                BackendSession.shared.invalidate()
+                NotificationCenter.default.post(name: .backendSessionDidReset, object: nil)
+                self.hasCompletedOnboarding = false
+                self.isAuthenticated = false
+            }
         }
-        updateUnreadCount(opportunityIDs: opportunityIDs)
-    }
-
-    public func updateUnreadCount(opportunityIDs: [String]) {
-        currentNotificationIDs = Set(opportunityIDs + communityNotifications.map(\.id))
-        let unread = currentNotificationIDs.subtracting(readNotificationIDs).count
-        if unread != unreadNotificationsCount {
-            unreadNotificationsCount = unread
-        }
-    }
-
-    public func resetOnboardingForDemo() {
-        self.hasCompletedOnboarding = false
-        UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
     }
 }
 
@@ -224,10 +264,7 @@ public final class DiscoverViewModel: ObservableObject {
     @Published public var selectedOpportunity: Opportunity? = nil
 
     // Stacked Card Interaction State
-    @Published public var expandedCardId: String? = nil
-    /// A fetch is in flight. The first fetch after the backend has been idle can take minutes.
-    @Published public private(set) var isLoading: Bool = false
-    @Published public private(set) var lastLoadFailed: Bool = false
+    @Published public var expandedCardId: String? = "opp-google-4" // Google expanded by default like screenshot!
     
     // Filters (Matching Figma Design & Multi-Select Search Options)
     @Published public var filterJobType: String = "All"
@@ -306,10 +343,10 @@ public final class DiscoverViewModel: ObservableObject {
         let activeLocations = selectedLocations.filter { $0 != "All" && !$0.isEmpty }
         if !activeLocations.isEmpty {
             list = list.filter { opp in
-                activeLocations.contains { loc in LocationAliases.matches(loc, jobLocation: opp.location) }
+                activeLocations.contains { loc in opp.location.localizedCaseInsensitiveContains(loc) }
             }
         } else if filterLocation != "All" {
-            list = list.filter { LocationAliases.matches(filterLocation, jobLocation: $0.location) }
+            list = list.filter { $0.location.localizedCaseInsensitiveContains(filterLocation) }
         }
 
         // Role filtering: multiple selection supported + single string fallback
@@ -348,31 +385,125 @@ public final class DiscoverViewModel: ObservableObject {
             list = list.filter { $0.eligibleGradYears.localizedCaseInsensitiveContains(filterGradYear) }
         }
 
-        // Posted Time filter & sorting
+        // Posted Time filter & sorting (strictly highest to lowest match score by default)
         if filterPostedTime == "Recent" {
             list = list.filter { $0.recencyInMinutes <= 7 * 1440 }
-            list.sort { $0.recencyInMinutes < $1.recencyInMinutes }
+            list.sort { $0.matchScore > $1.matchScore }
         } else if filterPostedTime == "Newest to Oldest" {
-            list.sort { $0.recencyInMinutes < $1.recencyInMinutes }
+            list.sort {
+                if $0.recencyInMinutes != $1.recencyInMinutes {
+                    return $0.recencyInMinutes < $1.recencyInMinutes
+                }
+                return $0.matchScore > $1.matchScore
+            }
         } else if filterPostedTime == "Oldest to Newest" {
-            list.sort { $0.recencyInMinutes > $1.recencyInMinutes }
+            list.sort {
+                if $0.recencyInMinutes != $1.recencyInMinutes {
+                    return $0.recencyInMinutes > $1.recencyInMinutes
+                }
+                return $0.matchScore > $1.matchScore
+            }
+        } else {
+            list.sort { $0.matchScore > $1.matchScore }
         }
 
         return list
     }
 
-    /// Match score at or above which a job is Recommended (and can trigger a job alert)
-    nonisolated public static let recommendedThreshold = 80
-
-    // Every opportunity at 80% match or above
+    // Only opportunities with match score > 85%, strictly arranged highest to lowest match
     public var recommendedOpportunities: [Opportunity] {
-        filteredOpportunities.filter { $0.matchScore >= Self.recommendedThreshold }
+        rankedByLocation(filteredOpportunities.filter { $0.matchScore > 85 })
     }
 
-    // Everything below 80% (showing all roles across tech regardless of onboarding choice),
-    // with the same search, tab and filters as Recommended
+    /// Cities the user prefers (from onboarding or Career Preferences); empty means no preference
+    @Published public var preferredLocations: [String] = PreferredLocations.saved()
+
+    /// Whether a job is in one of the preferred cities ("Remote" also matches "London / Remote")
+    public func isInPreferredLocation(_ opportunity: Opportunity) -> Bool {
+        preferredLocations.contains { city in
+            PreferredLocations.places(for: city).contains { opportunity.location.localizedCaseInsensitiveContains($0) }
+        }
+    }
+
+    /// Jobs in the preferred cities first, then the rest; highest match first within each group
+    private func rankedByLocation(_ list: [Opportunity]) -> [Opportunity] {
+        list.sorted { a, b in
+            let aPreferred = isInPreferredLocation(a), bPreferred = isInPreferredLocation(b)
+            if aPreferred != bPreferred { return aPreferred }
+            return a.matchScore > b.matchScore
+        }
+    }
+
+    // All opportunities with match score <= 85% (showing all roles across tech regardless of onboarding choice), strictly highest to lowest match
     public var exploreMoreOpportunities: [Opportunity] {
-        filteredOpportunities.filter { $0.matchScore < Self.recommendedThreshold }
+        var list = opportunities.filter { $0.matchScore <= 85 }
+
+        switch selectedFilterTab {
+        case .recommended:
+            break
+        case .liked:
+            list = list.filter { $0.isLiked }
+        case .applied:
+            list = list.filter { $0.isApplied }
+        }
+
+        if !searchQuery.isEmpty {
+            list = list.filter {
+                $0.roleTitle.localizedCaseInsensitiveContains(searchQuery) ||
+                $0.companyName.localizedCaseInsensitiveContains(searchQuery) ||
+                $0.skills.contains { $0.localizedCaseInsensitiveContains(searchQuery) }
+            }
+        }
+
+        if filterJobType != "All" {
+            let target = (filterJobType == "Full Time") ? "fullTime" : "internship"
+            list = list.filter { $0.opportunityType.rawValue.localizedCaseInsensitiveContains(target) }
+        }
+
+        if filterWorkMode != "All" {
+            let mode = filterWorkMode.lowercased().replacingOccurrences(of: "-", with: "")
+            list = list.filter {
+                $0.workMode.rawValue.lowercased().replacingOccurrences(of: "-", with: "") == mode
+            }
+        }
+
+        let activeLocations = selectedLocations.filter { $0 != "All" && !$0.isEmpty }
+        if !activeLocations.isEmpty {
+            list = list.filter { opp in
+                activeLocations.contains { loc in opp.location.localizedCaseInsensitiveContains(loc) }
+            }
+        } else if filterLocation != "All" {
+            list = list.filter { $0.location.localizedCaseInsensitiveContains(filterLocation) }
+        }
+
+        if filterGradYear != "All Years" {
+            list = list.filter { $0.eligibleGradYears.localizedCaseInsensitiveContains(filterGradYear) }
+        }
+
+        // Posted Time filter & sorting (strictly highest to lowest match score by default)
+        if filterPostedTime == "Recent" {
+            list = list.filter { $0.recencyInMinutes <= 7 * 1440 }
+            return rankedByLocation(list)
+        } else if filterPostedTime == "Newest to Oldest" {
+            list.sort {
+                if $0.recencyInMinutes != $1.recencyInMinutes {
+                    return $0.recencyInMinutes < $1.recencyInMinutes
+                }
+                return $0.matchScore > $1.matchScore
+            }
+        } else if filterPostedTime == "Oldest to Newest" {
+            list.sort {
+                if $0.recencyInMinutes != $1.recencyInMinutes {
+                    return $0.recencyInMinutes > $1.recencyInMinutes
+                }
+                return $0.matchScore > $1.matchScore
+            }
+        } else {
+            // Default order: preferred cities first, then by match (an explicit date sort above wins)
+            return rankedByLocation(list)
+        }
+
+        return list
     }
 
     public func resetFilters() {
@@ -392,309 +523,110 @@ public final class DiscoverViewModel: ObservableObject {
         searchQuery = ""
     }
 
+    /// Counts likes (not unlikes); the app plays a light tap on each
+    @Published public private(set) var likeFeedback: Int = 0
+    /// Counts jobs marked as applied; the app plays a success haptic on each
+    @Published public private(set) var appliedFeedback: Int = 0
+
+    private static let appliedTimestampsKey = "appliedOpportunityTimestamps"
+    private static let likedIDsKey = "likedOpportunityIDs"
+    private static let unlikedSampleIDsKey = "unlikedSampleOpportunityIDs"
+
     public func toggleLike(for id: String) {
-        guard let index = opportunities.firstIndex(where: { $0.id == id }) else { return }
-        let liked = !opportunities[index].isLiked
-        opportunities[index].isLiked = liked
-        if liked { likedIDs.insert(id) } else { likedIDs.remove(id) }
-        Task {
-            do {
-                try await AlineAPI.markJob(id, liked: liked)
-            } catch {
-                // Not saved — put the heart back the way it was.
-                if liked { self.likedIDs.remove(id) } else { self.likedIDs.insert(id) }
-                if let i = self.opportunities.firstIndex(where: { $0.id == id }) { self.opportunities[i].isLiked = !liked }
+        BackendSession.shared.write("Like job") {
+            guard let current = self.opportunities.first(where: { $0.id == id }) else { return {} }
+            let liked = !current.isLiked
+            try await AlineAPI.markJob(id, liked: liked)
+            return { [self] in
+                if let index = self.opportunities.firstIndex(where: { $0.id == id }) {
+                    self.opportunities[index].isLiked = liked
+                    if liked { self.likeFeedback += 1 }
+                }
             }
         }
     }
 
     public func markApplied(for id: String) {
-        guard let index = opportunities.firstIndex(where: { $0.id == id }) else { return }
-        let now = ISO8601DateFormatter().string(from: Date())
-        opportunities[index].isApplied = true
-        opportunities[index].applicationDate = "Applied just now"
-        appliedAt[id] = now
-        Task {
-            do {
-                try await AlineAPI.markJob(id, applied: true)
-            } catch {
-                self.appliedAt[id] = nil
-                if let i = self.opportunities.firstIndex(where: { $0.id == id }) {
-                    self.opportunities[i].isApplied = false
-                    self.opportunities[i].applicationDate = nil
+        BackendSession.shared.write("Mark applied job") {
+            try await AlineAPI.markJob(id, applied: true)
+            let marks = try await AlineAPI.jobMarks()
+            let mark = marks.first { $0.jobId == id }
+            return { [self] in
+                if let index = self.opportunities.firstIndex(where: { $0.id == id }) {
+                    if !self.opportunities[index].isApplied { self.appliedFeedback += 1 }
+                    self.opportunities[index].isApplied = mark?.applied ?? true
+                    self.opportunities[index].applicationDate = mark?.appliedAt.map { "Applied " + RelativeTime.shortLabel(isoString: $0) }
                 }
             }
         }
     }
 
-    // MARK: Backend feed
+    public init() {}
 
-    /// Live jobs from /jobs, plus snapshots of liked/applied jobs that have since closed.
-    private var jobs: [JobDTO] = []
-    private var likedIDs: Set<String> = []
-    /// Applied job id → when (ISO 8601)
-    private var appliedAt: [String: String] = [:]
-    private var candidate = MatchEngine.Candidate(profile: .empty, achievements: [], preferences: .empty)
-    private var refreshTask: Task<Void, Never>?
-    /// The backend recommender's score for each job (backend/app/recommend.py). The on-device
-    /// MatchEngine is only the fallback for jobs without one (offline, before the first fetch).
-    private var serverScores: [String: RecommendationDTO] = [:]
-    /// Jobs marked "Not relevant" — hidden everywhere in the feed
-    private var dismissedIDs: Set<String> = []
-    private var recommendationsTask: Task<Void, Never>?
+    private func hydratePersistedStates() {
+        let defaults = UserDefaults.standard
+        let appliedMap = defaults.dictionary(forKey: Self.appliedTimestampsKey) as? [String: Double] ?? [:]
+        let likedIDs = Set(defaults.stringArray(forKey: Self.likedIDsKey) ?? [])
+        let unlikedSampleIDs = Set(defaults.stringArray(forKey: Self.unlikedSampleIDsKey) ?? [])
 
-    private static var cacheURL: URL {
-        URL.cachesDirectory.appendingPathComponent("jobs-feed.json")
-    }
-    private static var recommendationsCacheURL: URL {
-        URL.cachesDirectory.appendingPathComponent("recommendations.json")
-    }
-
-    public init() {
-        // Last fetched feed and scores, so the screen isn't empty while a (possibly slow) refresh runs.
-        if let data = try? Data(contentsOf: Self.cacheURL),
-           let cached = try? JSONDecoder().decode([JobDTO].self, from: data) {
-            jobs = cached
-        }
-        if let data = try? Data(contentsOf: Self.recommendationsCacheURL),
-           let cached = try? JSONDecoder().decode(RecommendationsDTO.self, from: data) {
-            applyRecommendations(cached)
-        }
-        rebuild()
-        // Profile, preferences or achievements saved on the backend: re-rank
-        NotificationCenter.default.addObserver(forName: .profileDidSave, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshRecommendations() }
-        }
-    }
-
-    private func applyRecommendations(_ recommendations: RecommendationsDTO) {
-        serverScores = Dictionary(recommendations.results.map { ($0.jobId, $0) }, uniquingKeysWith: { a, _ in a })
-        dismissedIDs = Set(recommendations.dismissedJobIds)
-    }
-
-    /// Re-fetches scores only (the feed itself is unchanged). Coalesces bursts of profile saves.
-    public func refreshRecommendations() {
-        recommendationsTask?.cancel()
-        recommendationsTask = Task {
-            try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled, let fresh = try? await AlineAPI.recommendations() else { return }
-            applyRecommendations(fresh)
-            if let data = try? JSONEncoder().encode(fresh) {
-                try? data.write(to: Self.recommendationsCacheURL, options: .atomic)
+        for index in opportunities.indices {
+            let id = opportunities[index].id
+            if let timestamp = appliedMap[id] {
+                opportunities[index].isApplied = true
+                opportunities[index].applicationDate = Self.formattedApplicationDate(from: timestamp)
             }
-            rebuild()
-        }
-    }
-
-    /// "Not relevant": hides the job and tells the recommender to show fewer like it.
-    public func dismissJob(_ id: String) {
-        dismissedIDs.insert(id)
-        opportunities.removeAll { $0.id == id }
-        Task {
-            do {
-                try await AlineAPI.setJobDismissed(id, dismissed: true)
-                refreshRecommendations()
-            } catch {
-                dismissedIDs.remove(id)
-                rebuild()
+            if likedIDs.contains(id) {
+                opportunities[index].isLiked = true
+            } else if unlikedSampleIDs.contains(id) {
+                opportunities[index].isLiked = false
             }
         }
     }
 
-    /// Fetches the feed and this device's liked/applied marks. Safe to call repeatedly — a
-    /// refresh already in flight is reused.
-    public func refresh() {
-        guard refreshTask == nil else { return }
-        isLoading = true
-        refreshTask = Task {
-            async let marksResult = try? AlineAPI.jobMarks()
-            async let recommendationsResult = try? AlineAPI.recommendations()
-            do {
-                // Re-download only when the feed changed; the cached copy needs a matching version tag
-                let cachedTag = jobs.isEmpty ? nil : UserDefaults.standard.string(forKey: "jobsFeedETag")
-                if let (fresh, etag) = try await AlineAPI.jobs(ifChangedSince: cachedTag) {
-                    jobs = fresh
-                    if let data = try? JSONEncoder().encode(fresh) {
-                        try? data.write(to: Self.cacheURL, options: .atomic)
-                        UserDefaults.standard.set(etag, forKey: "jobsFeedETag")
-                    }
-                }
-                lastLoadFailed = false
-            } catch {
-                lastLoadFailed = true
-            }
-            if let marks = await marksResult {
-                likedIDs = Set(marks.filter(\.liked).map(\.jobId))
-                appliedAt = Dictionary(
-                    marks.filter(\.applied).map { ($0.jobId, $0.appliedAt ?? "") }, uniquingKeysWith: { a, _ in a }
-                )
-                let live = Set(jobs.map(\.id))
-                jobs += marks.compactMap(\.job).filter { !live.contains($0.id) }
-            }
-            if let recommendations = await recommendationsResult {
-                applyRecommendations(recommendations)
-                if let data = try? JSONEncoder().encode(recommendations) {
-                    try? data.write(to: Self.recommendationsCacheURL, options: .atomic)
-                }
-            }
-            rebuild()
-            isLoading = false
-            refreshTask = nil
-            await JobAlerts.notifyNewMatches(opportunities)
+    private func persistAppliedTimestamp(_ timestamp: Double, for id: String) {
+        let defaults = UserDefaults.standard
+        var appliedMap = defaults.dictionary(forKey: Self.appliedTimestampsKey) as? [String: Double] ?? [:]
+        appliedMap[id] = timestamp
+        defaults.set(appliedMap, forKey: Self.appliedTimestampsKey)
+    }
+
+    private func persistLikeState(for id: String, isLiked: Bool) {
+        let defaults = UserDefaults.standard
+        var likedIDs = Set(defaults.stringArray(forKey: Self.likedIDsKey) ?? [])
+        var unlikedSampleIDs = Set(defaults.stringArray(forKey: Self.unlikedSampleIDsKey) ?? [])
+        if isLiked {
+            likedIDs.insert(id)
+            unlikedSampleIDs.remove(id)
+        } else {
+            likedIDs.remove(id)
+            unlikedSampleIDs.insert(id)
         }
+        defaults.set(Array(likedIDs), forKey: Self.likedIDsKey)
+        defaults.set(Array(unlikedSampleIDs), forKey: Self.unlikedSampleIDsKey)
     }
 
-    // MARK: Filter options, from the jobs actually in the feed
-
-    /// Role names that appear in real job titles, most common first (seniority and level
-    /// markers stripped, so "Senior Software Engineer II" counts toward "Software Engineer").
-    @Published public private(set) var roleOptions: [String] = []
-    /// Cities jobs are posted in, most common first
-    @Published public private(set) var locationOptions: [String] = []
-    /// Skills extracted from postings, most common first
-    @Published public private(set) var skillOptions: [String] = []
-    /// Every company with a job in the feed, A–Z
-    @Published public private(set) var companyOptions: [String] = []
-
-    private static let titleNoise: Set<String> = [
-        "senior", "sr", "junior", "jr", "lead", "principal", "staff", "associate", "intern", "internship",
-        "i", "ii", "iii", "iv", "v", "1", "2", "3", "4", "trainee", "graduate", "entry", "level", "new", "grad",
-    ]
-
-    private func rebuildFilterOptions() {
-        func ranked(_ values: [String], minimum: Int = 1) -> [String] {
-            var counts: [String: (display: String, count: Int)] = [:]
-            for value in values where !value.isEmpty {
-                let key = value.lowercased()
-                counts[key] = (counts[key]?.display ?? value, (counts[key]?.count ?? 0) + 1)
-            }
-            return counts.values.filter { $0.count >= minimum }.sorted { $0.count > $1.count }.map(\.display)
+    private static func formattedApplicationDate(from timestamp: Double) -> String {
+        let elapsed = max(0, Date().timeIntervalSince1970 - timestamp)
+        if elapsed < 60 {
+            return "Applied just now"
+        } else if elapsed < 3600 {
+            let mins = Int(elapsed / 60)
+            return "Applied \(mins)m ago"
+        } else if elapsed < 86400 {
+            let hours = Int(elapsed / 3600)
+            return "Applied \(hours)h ago"
+        } else {
+            let days = Int(elapsed / 86400)
+            return days == 1 ? "Applied 1 day ago" : "Applied \(days) days ago"
         }
-        roleOptions = ranked(jobs.map { Self.coreRole(from: $0.title) }, minimum: 2)
-        locationOptions = ranked(jobs.flatMap { job in
-            job.location.components(separatedBy: CharacterSet(charactersIn: ",;/|"))
-                .prefix(1)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty && $0.lowercased() != "not specified" && $0.lowercased() != "india" }
-                .map(LocationAliases.canonical)
-        })
-        skillOptions = ranked(jobs.flatMap(\.extractedSkills))
-        companyOptions = Set(jobs.map(\.company)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
-
-    /// "Senior Software Engineer II, Payments (Backend)" → "Software Engineer"
-    static func coreRole(from title: String) -> String {
-        var core = title
-        for separator in [" - ", " – ", " — ", ",", "(", "|", ":", "/"] {
-            if let range = core.range(of: separator) { core = String(core[..<range.lowerBound]) }
-        }
-        let words = core.split(separator: " ").map(String.init).filter {
-            !titleNoise.contains($0.lowercased().trimmingCharacters(in: .punctuationCharacters))
-        }
-        return words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Re-scores every job against the latest profile, achievements and career preferences.
-    public func updateMatching(profile: UserProfile, achievements: [AchievementItem], preferences: CareerPreferences) {
-        candidate = MatchEngine.Candidate(profile: profile, achievements: achievements, preferences: preferences)
-        candidateText = Self.describe(profile: profile, achievements: achievements)
-        // Keyword gaps were judged against the old profile
-        for id in enrichments.keys { enrichments[id]?.missingKeywords = nil }
-        keywordChecked.removeAll()
-        rebuild()
-    }
-
-    // MARK: Job detail enrichment (on-device AI)
-
-    private var enrichments: [String: JobEnrichment] = [:]
-    private var summarized: Set<String> = []
-    private var keywordChecked: Set<String> = []
-    private var candidateText = ""
-
-    /// Called when a job's detail screen opens. Fills Requirements / Responsibilities with the
-    /// on-device summarizer when the posting couldn't be split into sections, and finds keywords
-    /// the posting wants that the profile doesn't show. Each job is processed once per profile.
-    public func enrichDetail(for id: String) async {
-        guard OnDeviceAI.isAvailable, let job = jobs.first(where: { $0.id == id }) else { return }
-
-        if !summarized.contains(id), job.minimumQualifications.isEmpty || job.responsibilities.isEmpty {
-            summarized.insert(id)
-            if let summary = await OnDeviceAI.summarizeJob(title: job.title, description: job.description) {
-                var enrichment = enrichments[id] ?? JobEnrichment()
-                if !summary.about.isEmpty, job.about.isEmpty || job.about == job.description { enrichment.about = summary.about }
-                if job.minimumQualifications.isEmpty, !summary.minimumQualifications.isEmpty { enrichment.minimumQualifications = summary.minimumQualifications }
-                if job.preferredQualifications.isEmpty, !summary.preferredQualifications.isEmpty { enrichment.preferredQualifications = summary.preferredQualifications }
-                if job.responsibilities.isEmpty, !summary.responsibilities.isEmpty { enrichment.responsibilities = summary.responsibilities }
-                let extra = summary.skills.filter { skill in !job.extractedSkills.contains { $0.caseInsensitiveCompare(skill) == .orderedSame } }
-                if !extra.isEmpty { enrichment.skills = job.extractedSkills + extra }
-                enrichments[id] = enrichment
-                applyEnrichment(id)
-            }
-        }
-
-        if !keywordChecked.contains(id), !candidateText.isEmpty {
-            keywordChecked.insert(id)
-            let current = opportunities.first { $0.id == id }
-            let jobText = ([current?.aboutRole ?? job.about] + (current?.minimumQualifications ?? [])
-                + (current?.preferredQualifications ?? []) + (current?.responsibilities ?? [])).joined(separator: "\n")
-            if let gaps = await OnDeviceAI.missingKeywords(jobTitle: job.title, jobText: jobText, candidateText: candidateText) {
-                var enrichment = enrichments[id] ?? JobEnrichment()
-                enrichment.missingKeywords = gaps
-                    .filter { !candidateText.localizedCaseInsensitiveContains($0.keyword) }
-                    .map { MissingKeyword(keyword: $0.keyword, recommendation: $0.recommendation, placeholderTemplate: $0.example) }
-                enrichments[id] = enrichment
-                applyEnrichment(id)
-            }
-        }
-    }
-
-    private func applyEnrichment(_ id: String) {
-        guard let enrichment = enrichments[id], let index = opportunities.firstIndex(where: { $0.id == id }) else { return }
-        opportunities[index] = opportunities[index].enriched(enrichment, candidateSkills: candidate.skills)
-    }
-
-    /// The profile as plain text for the keyword comparison.
-    static func describe(profile: UserProfile, achievements: [AchievementItem]) -> String {
-        var lines = [profile.titleOrStage, profile.education, profile.bio, "Skills: " + profile.skills.joined(separator: ", ")]
-        for exp in profile.experiences { lines.append("\(exp.title) at \(exp.company)"); lines += exp.bullets }
-        for proj in profile.projects { lines.append("Project \(proj.title) (\(proj.techStack))"); lines += proj.bullets }
-        lines += achievements.map { "\($0.title) \($0.issuer) \($0.descriptionText)" }
-        return lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n")
-    }
-
-    /// Opportunities for the notifications sheet: strong matches posted in the last few days.
-    public var newMatchingOpportunities: [Opportunity] {
-        opportunities
-            .filter { $0.matchScore >= Self.recommendedThreshold && !$0.recency.isEmpty && $0.recencyInMinutes <= 3 * 1440 }
-            .sorted { $0.recencyInMinutes < $1.recencyInMinutes }
-            .prefix(20)
-            .map { $0 }
-    }
-
-    private func rebuild() {
-        opportunities = jobs
-            .filter { !dismissedIDs.contains($0.id) }
-            .map { job in
-                Opportunity(
-                    job: job,
-                    match: serverScores[job.id].map {
-                        MatchResult(score: $0.score, matchedSkills: $0.matchedSkills, missingSkills: $0.missingSkills)
-                    } ?? MatchEngine.match(candidate, job: job),
-                    isLiked: likedIDs.contains(job.id),
-                    isApplied: appliedAt[job.id] != nil,
-                    appliedAt: appliedAt[job.id].flatMap { $0.isEmpty ? nil : $0 }
-                )
-            }
-            .map { opp in enrichments[opp.id].map { opp.enriched($0, candidateSkills: candidate.skills) } ?? opp }
-            // Best match first; newest first among equals.
-            .sorted { ($0.matchScore, -$0.recencyInMinutes) > ($1.matchScore, -$1.recencyInMinutes) }
-        rebuildFilterOptions()
     }
 }
 
 // MARK: - Resume & AI Tailoring ViewModel
 @MainActor
 public final class ResumeViewModel: ObservableObject {
+    var sourceProfile: UserProfile = .empty
+    var sourceAchievements: [AchievementItem] = []
     @Published public var resumes: [ResumeDocument] = []
     @Published public var activeResume: ResumeDocument = .blank()
     @Published public var selectedFilterTab: ResumeFilterTab = .all
@@ -719,7 +651,18 @@ public final class ResumeViewModel: ObservableObject {
     @Published public var showAIPanel: Bool = false
     @Published public var userAIInstruction: String = ""
     @Published public var isGeneratingAI: Bool = false
+    private var aiTask: Task<Void, Never>?
+    private var aiRequest = UUID()
+
+    public func cancelAIWork() {
+        aiTask?.cancel()
+        aiTask = nil
+        aiRequest = UUID()
+        isGeneratingAI = false
+    }
     @Published public var sessionChatMessages: [AIChatMessage] = []
+    /// Counts AI changes applied, resumes saved and PDFs downloaded; the app plays a success haptic on each
+    @Published public private(set) var successFeedback: Int = 0
     @Published public var showSavedBanner: Bool = false
     /// Resume point just changed by Apply to Resume; the editor scrolls to it and highlights it briefly
     @Published public var flashedTargetKey: String? = nil
@@ -729,97 +672,22 @@ public final class ResumeViewModel: ObservableObject {
     @Published public var isDownloadingPDF: Bool = false
     @Published public var hasDownloadedPDF: Bool = false
     @Published public var showDownloadConfirmation: Bool = false
-    /// Where the last "Download PDF" was written (Files › On My iPhone › Aline › Resumes)
-    @Published public var lastExportedPDF: URL? = nil
-    /// An upload being read and structured
-    @Published public var isImportingResume: Bool = false
-    @Published public var importErrorMessage: String? = nil
 
-    /// The latest profile, for "Build Resume from Profile" and profile-linked resumes
-    private var profile: UserProfile = .empty
-    private var achievements: [AchievementItem] = []
-
-    public init() {}
-
-    @Published public private(set) var isLoadingResumes: Bool = false
-
-    /// Loads this device's resumes from the backend.
-    public func load() async {
-        isLoadingResumes = resumes.isEmpty
-        defer { isLoadingResumes = false }
-        guard let stored = try? await AlineAPI.resumes() else { return }
-        resumes = stored.map(\.data.document)
-        if !resumes.contains(where: \.isDefault), !resumes.isEmpty {
-            resumes[0].isDefault = true
-            persist(resumes[0])
+    public init() {
+        // Observe profile updates
+        NotificationCenter.default.addObserver(
+            forName: .userProfileDidUpdate,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                if let updated = notification.object as? UserProfile {
+                    self?.syncWithProfile(updated)
+                }
+            }
         }
-        if let current = resumes.first(where: { $0.id == activeResume.id }) ?? resumes.first {
-            activeResume = current
-        }
-    }
 
-    private func persist(_ resume: ResumeDocument) {
-        Task { try? await AlineAPI.saveResume(resume) }
-    }
 
-    public func setMaster(_ resume: ResumeDocument) {
-        for index in resumes.indices {
-            let shouldBeDefault = resumes[index].id == resume.id
-            guard resumes[index].isDefault != shouldBeDefault else { continue }
-            resumes[index].isDefault = shouldBeDefault
-            persist(resumes[index])
-        }
-    }
-
-    public func deleteResume(_ resume: ResumeDocument) {
-        guard !resume.isDefault else { return } // master resume cannot be deleted
-        resumes.removeAll { $0.id == resume.id }
-        Task { try? await AlineAPI.deleteResume(resume.id) }
-    }
-
-    /// Everything "Build Resume from Profile" needs: name, education and at least one of
-    /// experience or projects, plus skills.
-    public var isProfileCompleteForResume: Bool {
-        let filled = { (text: String) in !text.trimmingCharacters(in: .whitespaces).isEmpty }
-        return filled(profile.name) && filled(profile.education) && filled(profile.institution)
-            && !profile.skills.isEmpty && (!profile.experiences.isEmpty || !profile.projects.isEmpty)
-    }
-
-    public func buildResumeFromProfile() {
-        var resume = ResumeDocument.blank()
-        resume.title = profile.name.isEmpty ? "My Resume" : profile.name
-        resume.isLinkedToProfile = true
-        resume.isDefault = resumes.isEmpty
-        resume.cardColor = ResumeRecord.cardPalette[resumes.count % ResumeRecord.cardPalette.count]
-        syncResume(&resume, with: profile, achievements: achievements)
-        resumes.append(resume)
-        persist(resume)
-    }
-
-    /// Reads an uploaded PDF, structures it (on-device model when available, heuristics
-    /// otherwise) and adds it as a new resume.
-    func importResume(from url: URL, onParsed: ((UnderstoodResume) -> Void)? = nil) {
-        let hasAccess = url.startAccessingSecurityScopedResource()
-        let text = PDFTextExtractor.extractText(from: url)
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }
-        let fileName = url.lastPathComponent
-        if hasAccess { url.stopAccessingSecurityScopedResource() }
-
-        guard let text, !text.isEmpty else {
-            importErrorMessage = "We couldn't read text from that file. Try a PDF exported from a document editor rather than a scan."
-            return
-        }
-        isImportingResume = true
-        Task {
-            let understood = await ResumeUnderstanding.understand(text)
-            onParsed?(understood)
-            var resume = ResumeDocument(parsed: understood.resume, fileName: fileName, fileSize: size)
-            resume.isDefault = resumes.isEmpty
-            resume.cardColor = ResumeRecord.cardPalette[resumes.count % ResumeRecord.cardPalette.count]
-            resumes.append(resume)
-            persist(resume)
-            isImportingResume = false
-        }
     }
 
     public enum ResumeFilterTab: String, CaseIterable {
@@ -884,8 +752,21 @@ public final class ResumeViewModel: ObservableObject {
 
     // Step 3: Template confirmed -> navigate to full-screen editor
     public func confirmTemplateAndOpenEditor(template: ResumeDocument.ResumeTemplate) {
+        cancelAIWork()
         guard var resume = pendingSelectedResume else { return }
         resume.selectedTemplate = template
+        if let job = tailoringJob {
+            var record = ResumeRecord(resume)
+            record.id = UUID().uuidString
+            resume = record.document
+            resume.isDefault = false
+            resume.sourceContentType = nil // Derived JSON/PDF copy; original bytes stay on the source document.
+            resume.targetCompany = job.companyName
+            resume.targetCompanySymbol = job.companySymbol
+            resume.matchScore = job.matchScore
+            resume.optimizationCount = 0
+            resume.title = "\(resume.title) · \(job.companyName)"
+        }
         self.activeResume = resume
         self.showTemplatePickerSheet = false
         // Reset selection state and start session chat
@@ -914,119 +795,33 @@ public final class ResumeViewModel: ObservableObject {
 
     /// Hands the job description, missing skills and keywords to the AI chat, then suggests point-by-point rewrites
     private func beginTailoringChat(for job: Opportunity) {
-        let skills = Self.missingSkills(for: job)
-        let keywords = job.missingKeywords.map(\.keyword)
-        var prompt = "Tailor my resume for the \(job.roleTitle) role at \(job.companyName).\n\nJob description: \(job.aboutRole)"
-        if !job.responsibilities.isEmpty {
-            prompt += "\n\nResponsibilities: " + job.responsibilities.joined(separator: " ")
-        }
-        if !skills.isEmpty { prompt += "\n\nMissing skills: " + skills.joined(separator: ", ") }
-        if !keywords.isEmpty { prompt += "\nMissing keywords: " + keywords.joined(separator: ", ") }
-
-        sessionChatMessages = [AIChatMessage(sender: .user, text: prompt)]
+        cancelAIWork()
+        let document = activeResume
+        let epoch = BackendSession.shared.generation
+        let requestID = aiRequest
+        sessionChatMessages = [AIChatMessage(sender: .user, text: "Tailor my resume for the \(job.roleTitle) role at \(job.companyName).")]
         isGeneratingAI = true
-
-        // Open the chat once the editor has been pushed, then analyze
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            self.showAIPanel = true
+            if self.aiRequest == requestID && self.activeResume.id == document.id && BackendSession.shared.generation == epoch { self.showAIPanel = true }
         }
-        Task {
-            let suggestions = await tailoringSuggestions(for: job, skills: skills)
-            sessionChatMessages.append(contentsOf: suggestions)
-            isGeneratingAI = false
+        aiTask = Task { @MainActor in
+            defer { if aiRequest == requestID { isGeneratingAI = false } }
+            do {
+                let rewrites = try await OnDeviceAI.tailoring(resume: document, job: job)
+                guard !Task.isCancelled, aiRequest == requestID, activeResume.id == document.id, BackendSession.shared.generation == epoch else { return }
+                if rewrites.isEmpty {
+                    sessionChatMessages.append(AIChatMessage(sender: .ai, text: "No justified bullet rewrite was produced. Add factual experience or select a point to work on."))
+                } else {
+                    sessionChatMessages += rewrites.map {
+                        AIChatMessage(sender: .ai, text: $0.explanation, targetKey: $0.targetKey,
+                                      originalText: document.editableSnippets[$0.targetKey], suggestedRewrite: $0.rewrite, resumeID: document.id)
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, aiRequest == requestID, BackendSession.shared.generation == epoch else { return }
+                sessionChatMessages.append(AIChatMessage(sender: .ai, text: "AI unavailable: " + error.localizedDescription))
+            }
         }
-    }
-
-    private func tailoringSuggestions(for job: Opportunity, skills: [String]) async -> [AIChatMessage] {
-        // Every bullet the editor can rewrite, keyed like the editor's selections
-        var bullets: [(key: String, text: String)] = []
-        for (i, exp) in activeResume.experiences.enumerated() {
-            for (j, bullet) in exp.bullets.enumerated() { bullets.append(("exp-\(i)-bullet-\(j)", bullet)) }
-        }
-        for (i, proj) in activeResume.projects.enumerated() {
-            for (j, bullet) in proj.bullets.enumerated() { bullets.append(("proj-\(i)-bullet-\(j)", bullet)) }
-        }
-
-        let jobWords = Set((job.aboutRole + " " + job.responsibilities.joined(separator: " ") + " " + job.skills.joined(separator: " "))
-            .lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 3 })
-        func relevance(_ text: String) -> Int {
-            Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)).intersection(jobWords).count
-        }
-        func stem(_ bullet: String) -> String {
-            let clause = bullet.split(separator: ";").first.map(String.init) ?? bullet
-            return clause.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
-        }
-        func lowerFirst(_ text: String) -> String {
-            text.prefix(1).lowercased() + text.dropFirst()
-        }
-
-        // Most relevant points first, so each gap lands on a bullet that already fits the role
-        var pool = bullets.sorted { relevance($0.text) > relevance($1.text) }
-        var messages: [AIChatMessage] = []
-        let missingCount = skills.count + job.missingKeywords.count
-
-        let background = DiscoverViewModel.describe(profile: profile, achievements: achievements)
-        let resumeText = plainText(of: activeResume)
-        let jobText = ([job.aboutRole] + job.minimumQualifications + job.responsibilities).joined(separator: "\n")
-
-        // A summary aimed at this role, from the resume + profile + achievement gallery
-        if let summary = await OnDeviceAI.tailoredSummary(
-            current: activeResume.summary, role: job.roleTitle, company: job.companyName,
-            jobText: jobText, resumeText: resumeText, background: background
-        ) {
-            messages.append(AIChatMessage(
-                sender: .ai,
-                text: "Start with your summary — this version leads with what fits \(job.roleTitle):",
-                targetKey: "summary",
-                originalText: activeResume.summary,
-                suggestedRewrite: summary.text,
-                reason: summary.note
-            ))
-        }
-        // Profile and achievement items that suit the role but aren't on this resume
-        if let highlights = await OnDeviceAI.profileHighlights(
-            role: job.roleTitle, company: job.companyName, jobText: jobText, resumeText: resumeText, background: background
-        ), !highlights.isEmpty {
-            messages.append(AIChatMessage(
-                sender: .ai,
-                text: "From your profile and achievements, these fit the role but aren't on this resume yet:\n" + highlights.map { "• \($0)" }.joined(separator: "\n")
-            ))
-        }
-
-        guard missingCount > 0, !pool.isEmpty else {
-            messages.append(AIChatMessage(sender: .ai, text: "Your resume already covers the skills and keywords for this role. Select any point if you'd like to sharpen it further."))
-            return messages
-        }
-        messages.append(AIChatMessage(
-            sender: .ai,
-            text: "I compared your resume with the \(job.roleTitle) role at \(job.companyName). It's missing \(missingCount) of the skills and keywords they ask for, so here are the points I'd update:"
-        ))
-
-        for keyword in job.missingKeywords.prefix(2) where !pool.isEmpty {
-            let target = pool.removeFirst()
-            let rewrite = await OnDeviceAI.tailor(point: target.text, toShow: keyword.keyword, role: job.roleTitle, company: job.companyName, background: background)
-            messages.append(AIChatMessage(
-                sender: .ai,
-                text: "This point is the best place to show \(keyword.keyword). \(rewrite?.note ?? keyword.recommendation)",
-                targetKey: target.key,
-                originalText: target.text,
-                suggestedRewrite: rewrite?.text ?? "\(stem(target.text)); \(lowerFirst(keyword.placeholderTemplate))",
-                reason: "Adds the keyword “\(keyword.keyword)” from the job description."
-            ))
-        }
-        for skill in skills.prefix(3) where !pool.isEmpty {
-            let target = pool.removeFirst()
-            let rewrite = await OnDeviceAI.tailor(point: target.text, toShow: skill, role: job.roleTitle, company: job.companyName, background: background)
-            messages.append(AIChatMessage(
-                sender: .ai,
-                text: "\(job.companyName) lists \(skill) as a core skill. Working it into this point makes the match clear:",
-                targetKey: target.key,
-                originalText: target.text,
-                suggestedRewrite: rewrite?.text ?? "\(stem(target.text)) using \(skill).",
-                reason: "Adds the missing skill “\(skill)”. Only apply it if you've actually used \(skill)."
-            ))
-        }
-        return messages
     }
 
     // Step 4: Text selected in editor
@@ -1042,107 +837,64 @@ public final class ResumeViewModel: ObservableObject {
 
     // Step 5: User gives prompt -> AI generates suggestion and appends to session chat
     public func requestAISuggestion() {
-        guard !userAIInstruction.trimmingCharacters(in: .whitespaces).isEmpty || !selectedSnippetText.isEmpty else { return }
-        let currentPrompt = userAIInstruction.isEmpty ? "Improve phrasing and impact" : userAIInstruction
-        let targetKey = selectedSnippetTargetKey ?? "general"
-        let targetSnippet = selectedSnippetText
-
-        // Add user message to conversation history
-        let userMessage = AIChatMessage(
-            sender: .user,
-            text: currentPrompt,
-            targetKey: targetKey,
-            originalText: targetSnippet
-        )
-        sessionChatMessages.append(userMessage)
-        self.userAIInstruction = ""
-        // The selection goes with this message; the chip clears like a sent attachment
-        self.selectedSnippetText = ""
-        self.selectedSnippetTargetKey = nil
-
-        isGeneratingAI = true
-
-        Task {
-            // Nothing selected: answer with advice for the whole resume; there's no single point to apply it to
-            if targetSnippet.isEmpty {
-                let advice = await OnDeviceAI.adviseOnResume(
-                    currentPrompt, resumeText: plainText(of: activeResume),
-                    background: DiscoverViewModel.describe(profile: profile, achievements: achievements),
-                    targetRole: activeTargetOpportunity.map { "\($0.roleTitle) at \($0.companyName)" }
-                )
-                sessionChatMessages.append(AIChatMessage(
-                    sender: .ai,
-                    text: advice.map { "\($0)\n\nSelect the point you want changed and I'll write a version you can apply." }
-                        ?? OnDeviceAI.unavailableMessage
-                ))
-                isGeneratingAI = false
-                return
-            }
-
-            guard let rewrite = await OnDeviceAI.rewrite(
-                targetSnippet, instruction: currentPrompt,
-                context: activeTargetOpportunity.map { "\($0.roleTitle) at \($0.companyName)" },
-                background: DiscoverViewModel.describe(profile: profile, achievements: achievements)
-            ) else {
-                sessionChatMessages.append(AIChatMessage(
-                    sender: .ai,
-                    text: OnDeviceAI.isAvailable ? "I couldn't write a version of that point. Try rephrasing the request." : OnDeviceAI.unavailableMessage
-                ))
-                isGeneratingAI = false
-                return
-            }
-            sessionChatMessages.append(AIChatMessage(
-                sender: .ai,
-                text: rewrite.note,
-                targetKey: targetKey,
-                originalText: targetSnippet,
-                suggestedRewrite: rewrite.text,
-                reason: nil,
-                isApplied: false
-            ))
-            isGeneratingAI = false
+        guard !isGeneratingAI, !userAIInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !selectedSnippetText.isEmpty else { return }
+        let instruction = userAIInstruction.isEmpty ? "Improve the wording without adding new facts." : userAIInstruction
+        let selected = selectedSnippetText
+        var key = selectedSnippetTargetKey
+        let document = activeResume
+        if key == "selection", !selected.isEmpty {
+            let candidates = document.editableSnippets.filter { !$0.value.isEmpty && $0.value.contains(selected) }
+            key = candidates.count == 1 ? candidates.first?.key : nil
         }
-    }
-
-    /// The resume as plain text, for the assistant's whole-resume answers.
-    private func plainText(of resume: ResumeDocument) -> String {
-        var lines = [resume.summary]
-        lines += resume.education.map { "\($0.degree), \($0.institution) \($0.period)" }
-        for exp in resume.experiences { lines.append("\(exp.role) at \(exp.company) (\(exp.period))"); lines += exp.bullets }
-        for proj in resume.projects { lines.append("Project: \(proj.title) [\(proj.techStack)]"); lines += proj.bullets }
-        lines.append("Skills: " + resume.skills.joined(separator: ", "))
-        lines += resume.achievements
-        return lines.filter { !$0.isEmpty }.joined(separator: "\n")
+        let original = key.flatMap { document.editableSnippets[$0] }
+        sessionChatMessages.append(AIChatMessage(sender: .user, text: instruction, targetKey: key, originalText: selected))
+        userAIInstruction = ""
+        selectedSnippetText = ""
+        selectedSnippetTargetKey = nil
+        let epoch = BackendSession.shared.generation
+        aiRequest = UUID()
+        let requestID = aiRequest
+        isGeneratingAI = true
+        aiTask = Task { @MainActor in
+            defer { if aiRequest == requestID { isGeneratingAI = false } }
+            do {
+                let reply: AIChatMessage
+                if let key, let original {
+                    let useSelection = original.count > 3000 && !selected.isEmpty && selected.count <= 2500
+                    let value = try await OnDeviceAI.rewrite(original: useSelection ? selected : original, key: key, instruction: instruction + (selected.isEmpty ? "" : "\nFocus on this selection within the original: " + selected))
+                    var proposed = value.rewrite
+                    if useSelection {
+                        guard let range = original.range(of: selected), original.range(of: selected, range: range.upperBound..<original.endIndex) == nil else { throw OnDeviceAI.AIError.invalidReply }
+                        proposed = original.replacingCharacters(in: range, with: value.rewrite)
+                    }
+                    reply = AIChatMessage(sender: .ai, text: value.explanation, targetKey: key, originalText: original, suggestedRewrite: proposed, resumeID: document.id)
+                } else {
+                    let text = try await OnDeviceAI.advice(resume: document, request: instruction + (selected.isEmpty ? "" : "\nSelected text: " + selected))
+                    reply = AIChatMessage(sender: .ai, text: text)
+                }
+                guard !Task.isCancelled, aiRequest == requestID, activeResume.id == document.id, BackendSession.shared.generation == epoch else { return }
+                sessionChatMessages.append(reply)
+            } catch {
+                guard !Task.isCancelled, aiRequest == requestID, BackendSession.shared.generation == epoch else { return }
+                sessionChatMessages.append(AIChatMessage(sender: .ai, text: "AI unavailable: " + error.localizedDescription))
+            }
+        }
     }
 
     // Step 6: Apply specific suggestion from chat history into the resume
     public func applyChatSuggestion(messageId: String) {
         guard let index = sessionChatMessages.firstIndex(where: { $0.id == messageId }),
               let rewrite = sessionChatMessages[index].suggestedRewrite,
-              let key = sessionChatMessages[index].targetKey else { return }
+              let key = sessionChatMessages[index].targetKey,
+              sessionChatMessages[index].resumeID == activeResume.id else { return }
 
-        if key.starts(with: "proj-") {
-            let parts = key.split(separator: "-")
-            if parts.count >= 4, let projIdx = Int(parts[1]), let bulletIdx = Int(parts[3]) {
-                if activeResume.projects.indices.contains(projIdx),
-                   activeResume.projects[projIdx].bullets.indices.contains(bulletIdx) {
-                    activeResume.projects[projIdx].bullets[bulletIdx] = rewrite
-                }
-            }
-        } else if key.starts(with: "exp-") {
-            let parts = key.split(separator: "-")
-            if parts.count >= 4, let expIdx = Int(parts[1]), let bulletIdx = Int(parts[3]) {
-                if activeResume.experiences.indices.contains(expIdx),
-                   activeResume.experiences[expIdx].bullets.indices.contains(bulletIdx) {
-                    activeResume.experiences[expIdx].bullets[bulletIdx] = rewrite
-                }
-            }
-        } else if key == "summary" {
-            activeResume.summary = rewrite
-        }
+        guard let expected = sessionChatMessages[index].originalText,
+              activeResume.replaceEditableSnippet(key, expected: expected, with: rewrite) else { return }
 
         // Mark this message as applied (the Apply button itself shows the confirmation)
         sessionChatMessages[index].isApplied = true
+        activeResume.optimizationCount += 1
+        successFeedback += 1
 
         // Lower the chat so the resume is visible, then flash the point that changed
         showAIPanel = false
@@ -1156,31 +908,39 @@ public final class ResumeViewModel: ObservableObject {
 
     // Step 7: Save document changes -> commit to resumes and CLEAR THE CHAT
     public func saveDocumentChanges() {
-        if let idx = resumes.firstIndex(where: { $0.id == activeResume.id }) {
-            resumes[idx] = activeResume
-            resumes[idx].lastModifiedDate = "Just now"
-            persist(resumes[idx])
-        }
-        // Keep the session chat so the user can carry on refining after saving
-        self.sessionChatMessages.append(AIChatMessage(sender: .system, text: "Changes saved to resume"))
-        self.showSavedBanner = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-            self.showSavedBanner = false
+        cancelAIWork()
+        BackendSession.shared.write("Save resume") {
+            let document = self.activeResume
+            try await AlineAPI.saveResume(document)
+            return { [self] in
+                if let idx = resumes.firstIndex(where: { $0.id == document.id }) {
+                    resumes[idx] = document
+                    resumes[idx].lastModifiedDate = "Just now"
+                } else {
+                    resumes.append(document)
+                }
+                // Chat history isn't kept: saving clears it, leaving a single confirmation
+                self.sessionChatMessages = [AIChatMessage(sender: .system, text: "Changes saved to resume")]
+                self.successFeedback += 1
+                self.showSavedBanner = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                    self.showSavedBanner = false
+                }
+            }
         }
     }
 
-    public func downloadResumePDF() {
+    public func beginPDFExport() {
         isDownloadingPDF = true
         hasDownloadedPDF = false
-        // Let the button show "Preparing PDF..." before rendering blocks the main thread
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            let url = try? ResumePDFExporter.export(self.activeResume)
-            self.lastExportedPDF = url
-            self.isDownloadingPDF = false
-            self.hasDownloadedPDF = url != nil
-            // Navigate to download confirmation screen
-            self.showDownloadConfirmation = url != nil
-        }
+        showDownloadConfirmation = false
+    }
+
+    public func finishPDFExport(saved: Bool) {
+        isDownloadingPDF = false
+        hasDownloadedPDF = saved
+        showDownloadConfirmation = saved
+        if saved { successFeedback += 1 }
     }
 
     public func previewResume(_ resume: ResumeDocument) {
@@ -1189,64 +949,109 @@ public final class ResumeViewModel: ObservableObject {
     }
 
     public func returnToResumeDashboard() {
-        self.showDownloadConfirmation = false
+        cancelAIWork()
+        // Pop the whole stack in one step by closing only its first screen. Closing every
+        // level at once made SwiftUI briefly show an empty white screen on the way back.
         self.shouldNavigateToDirectPreview = false
-        self.shouldNavigateToPrintPreview = false
         self.shouldNavigateToEditor = false
-        self.hasDownloadedPDF = false
         self.isDownloadingPDF = false
+        // Reset the inner screens once they're off screen, so they don't reopen next time
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            self.showDownloadConfirmation = false
+            self.shouldNavigateToPrintPreview = false
+            self.hasDownloadedPDF = false
+        }
     }
 
-    /// Profile edits flow into resumes built from the profile; uploaded and tailored resumes
-    /// keep their own content.
     public func syncWithProfile(_ profile: UserProfile, achievements: [AchievementItem]? = nil) {
-        self.profile = profile
-        if let achievements { self.achievements = achievements }
-        for i in resumes.indices where resumes[i].isLinkedToProfile {
-            let before = resumes[i]
+        sourceProfile = profile
+        if let achievements { sourceAchievements = achievements }
+        for i in resumes.indices {
             syncResume(&resumes[i], with: profile, achievements: achievements)
-            if resumes[i] != before { persist(resumes[i]) }
         }
-        if activeResume.isLinkedToProfile, let current = resumes.first(where: { $0.id == activeResume.id }) {
-            activeResume = current
-        }
+        syncResume(&activeResume, with: profile, achievements: achievements)
     }
 
     private func syncResume(_ resume: inout ResumeDocument, with profile: UserProfile, achievements: [AchievementItem]?) {
+        // Persisted/imported/tailored resumes own their content. A profile refresh must
+        // not silently replace edited bullets, imported facts or a saved summary.
+        guard resume.sourceContentType == nil, ["res-default", "res-two-page"].contains(resume.id) else { return }
         let safeName = profile.name.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "_")
+
+        // Dynamic Name Updates
         if !profile.name.isEmpty {
-            resume.title = profile.name
-            resume.fileName = safeName.isEmpty ? "Resume.pdf" : "\(safeName)_Resume.pdf"
+            if resume.id == "res-two-page" || resume.title == "Aarav Sharma" || resume.title == "Aditya Sharma" {
+                resume.title = profile.name
+                if !safeName.isEmpty {
+                    resume.fileName = "\(safeName)_Resume.pdf"
+                }
+            } else if resume.id == "res-default" {
+                if !safeName.isEmpty {
+                    resume.fileName = "Master_\(safeName)_Resume.pdf"
+                }
+            }
         }
-        resume.summary = profile.bio
+
+        // 1. Summary
+        if !profile.bio.isEmpty {
+            resume.summary = profile.bio
+        }
+
+        // 2. Education
         if !profile.institution.isEmpty || !profile.education.isEmpty {
-            let period = profile.graduationYear.isEmpty ? "" :
-                (profile.graduationYear.contains("–") || profile.graduationYear.contains("-") ? profile.graduationYear : "Class of \(profile.graduationYear)")
-            resume.education = [ResumeEducation(
+            let primaryEdu = ResumeEducation(
                 id: resume.education.first?.id ?? "edu-primary",
-                institution: profile.institution,
-                degree: profile.education,
-                period: period,
-                location: profile.location,
-                details: profile.titleOrStage
-            )]
-        }
-        resume.skills = profile.skills
-        resume.skillLines = profile.skills.isEmpty ? nil : [ResumeSkillLine("Core Skills", profile.skills.joined(separator: ", "))]
-        // Newest entry is last on the profile; resumes list newest first
-        resume.experiences = profile.experiences.reversed().map { exp in
-            ResumeExperience(
-                id: exp.id, company: exp.company, role: exp.title, period: exp.period, location: exp.location,
-                bullets: exp.bullets.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                institution: profile.institution.isEmpty ? (resume.education.first?.institution ?? "") : profile.institution,
+                degree: profile.education.isEmpty ? (resume.education.first?.degree ?? "") : profile.education,
+                period: profile.graduationYear.isEmpty ? (resume.education.first?.period ?? "") : (profile.graduationYear.contains("–") || profile.graduationYear.contains("-") ? profile.graduationYear : "Class of \(profile.graduationYear)"),
+                location: profile.location.isEmpty ? (resume.education.first?.location ?? "") : profile.location,
+                details: profile.titleOrStage.isEmpty ? (resume.education.first?.details ?? "") : profile.titleOrStage
             )
+            if resume.education.isEmpty {
+                resume.education = [primaryEdu]
+            } else {
+                resume.education[0] = primaryEdu
+            }
         }
-        resume.projects = profile.projects.reversed().map { proj in
-            ResumeProject(
-                id: proj.id, title: proj.title, techStack: proj.techStack,
-                bullets: proj.bullets.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            )
+
+        // 3. Skills
+        if !profile.skills.isEmpty {
+            resume.skills = profile.skills
+            if resume.skillLines == nil || resume.id != "res-two-page" {
+                resume.skillLines = [
+                    ResumeSkillLine("Core Skills", profile.skills.joined(separator: ", "))
+                ]
+            }
         }
-        if let achItems = achievements {
+
+        // 4. Experiences (if user has custom profile experiences, and preserve specialized two-page sample)
+        if !profile.experiences.isEmpty && resume.id != "res-two-page" {
+            resume.experiences = profile.experiences.map { exp in
+                ResumeExperience(
+                    id: exp.id,
+                    company: exp.company,
+                    role: exp.title,
+                    period: exp.period,
+                    location: exp.location,
+                    bullets: exp.bullets.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                )
+            }
+        }
+
+        // 5. Projects (if user has custom profile projects, and preserve specialized two-page sample)
+        if !profile.projects.isEmpty && resume.id != "res-two-page" {
+            resume.projects = profile.projects.map { proj in
+                ResumeProject(
+                    id: proj.id,
+                    title: proj.title,
+                    techStack: proj.techStack,
+                    bullets: proj.bullets.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                )
+            }
+        }
+
+        // 6. Achievements
+        if let achItems = achievements, !achItems.isEmpty {
             resume.achievements = achItems.map { item in
                 item.issuer.isEmpty ? item.title : "\(item.title) — \(item.issuer)"
             }
@@ -1257,6 +1062,7 @@ public final class ResumeViewModel: ObservableObject {
 // MARK: - Community ViewModel
 @MainActor
 public final class CommunityViewModel: ObservableObject {
+    func backendUpvoteCommitted() { upvoteFeedback += 1 }
     public enum CommunitySubFeed: String, CaseIterable {
         case forYou = "For You"
         case following = "Following"
@@ -1271,8 +1077,6 @@ public final class CommunityViewModel: ObservableObject {
     @Published public var showAllTrendingSheet: Bool = false
     @Published public var showSavedPostsSheet: Bool = false
     @Published public var searchQuery: String = ""
-    /// The signed-in user's anonymous community handle, assigned by the backend
-    @Published public private(set) var username: String = ""
 
     public var savedPosts: [DiscussionPost] {
         posts.filter { $0.isSaved }
@@ -1318,73 +1122,11 @@ public final class CommunityViewModel: ObservableObject {
         }
     }
 
-    /// Loads identity, the feed and company communities from the backend.
-    public func load() async {
-        if let identity = try? await AlineAPI.identity() {
-            username = identity.username
-            if let avatar = identity.avatar { DiscussionPost.currentUserAvatar = avatar }
-        }
-        async let feed = try? AlineAPI.discussions()
-        async let communities = try? AlineAPI.companies()
-        if let feed = await feed {
-            // Keep threads already opened, so a refresh doesn't blank an open discussion
-            let loaded = Dictionary(uniqueKeysWithValues: posts.filter(\.commentsLoaded).map { ($0.id, $0.comments) })
-            posts = feed.map { dto in
-                var post = DiscussionPost(dto: dto)
-                if let comments = loaded[dto.id] {
-                    post.comments = comments
-                    post.commentsLoaded = true
-                }
-                return post
-            }
-        }
-        if let communities = await communities {
-            companies = communities.map(CompanyCommunity.init(dto:))
-        }
-    }
-
-    /// Fetches one discussion's full comment thread.
-    public func loadComments(for postId: String) async {
-        guard let detail = try? await AlineAPI.discussion(postId) else { return }
-        let fresh = DiscussionPost(detail: detail)
-        if let index = posts.firstIndex(where: { $0.id == postId }) {
-            posts[index] = fresh
-        } else {
-            posts.insert(fresh, at: 0)
-        }
-    }
-
-    /// Threads for every post with comments — My Comments needs them all.
-    public func loadAllComments() async {
-        for post in posts where !post.commentsLoaded && post.totalCommentsCount > 0 {
-            await loadComments(for: post.id)
-        }
-    }
-
-    public func createPost(type: DiscussionType, company: String?, title: String, content: String, topics: [String]) {
-        Task {
-            guard let dto = try? await AlineAPI.createDiscussion(
-                category: type.rawValue, company: company, title: title, body: content, topics: topics
-            ) else { return }
-            var post = DiscussionPost(dto: dto)
-            post.commentsLoaded = true
-            posts.insert(post, at: 0)
-        }
-    }
-
     public func toggleFollowCompany(name: String) {
-        if let index = companies.firstIndex(where: { $0.name.lowercased() == name.lowercased() }) {
-            companies[index].isFollowing.toggle()
-        } else {
-            companies.append(CompanyCommunity(
-                id: "comp-\(name.lowercased())", name: name, symbol: "building.2.fill", memberCount: "1 member",
-                description: "Discussions, interview advice, and updates for \(name).", isFollowing: true
-            ))
-        }
-        Task {
-            guard let following = try? await AlineAPI.toggleFollow(company: name),
-                  let index = companies.firstIndex(where: { $0.name.lowercased() == name.lowercased() }) else { return }
-            companies[index].isFollowing = following
+        BackendSession.shared.write("Follow company") {
+            _ = try await AlineAPI.toggleFollow(company: name)
+            let values = try await AlineAPI.companies().map(CompanyCommunity.init(dto:))
+            return { self.companies = values }
         }
     }
 
@@ -1394,92 +1136,38 @@ public final class CommunityViewModel: ObservableObject {
     }
 
     public func toggleLike(for postId: String) {
-        guard let index = posts.firstIndex(where: { $0.id == postId }) else { return }
-        posts[index].isLiked.toggle()
-        posts[index].likesCount += posts[index].isLiked ? 1 : -1
-        Task {
-            guard let liked = try? await AlineAPI.toggleLike(discussionID: postId),
-                  let i = posts.firstIndex(where: { $0.id == postId }), posts[i].isLiked != liked else { return }
-            posts[i].isLiked = liked
-            posts[i].likesCount += liked ? 1 : -1
-        }
+        mutateBackendPost(postId, label: "Like discussion") { _ = try await AlineAPI.toggleLike(discussionID: postId) }
     }
+
+    /// Counts upvotes on posts, comments and replies (not removals); the app plays a medium tap on each
+    @Published public private(set) var upvoteFeedback: Int = 0
 
     public func toggleSave(for postId: String) {
-        guard let index = posts.firstIndex(where: { $0.id == postId }) else { return }
-        posts[index].isSaved.toggle()
-        Task {
-            guard let saved = try? await AlineAPI.toggleSave(discussionID: postId),
-                  let i = posts.firstIndex(where: { $0.id == postId }) else { return }
-            posts[i].isSaved = saved
-        }
+        mutateBackendPost(postId, label: "Save discussion") { _ = try await AlineAPI.toggleSave(discussionID: postId) }
     }
 
-    public func addComment(to postId: String, text: String) {
-        guard !text.isEmpty else { return }
-        Task {
-            guard let dto = try? await AlineAPI.addComment(discussionID: postId, body: text),
-                  let index = posts.firstIndex(where: { $0.id == postId }) else { return }
-            posts[index].comments.append(DiscussionComment(dto: dto))
-            posts[index].serverCommentsCount = (posts[index].serverCommentsCount ?? 0) + 1
-        }
+    @discardableResult
+    public func addComment(to postId: String, text: String) -> Task<Bool, Never> {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Task { false } }
+        return mutateBackendPost(postId, label: "Add comment") { _ = try await AlineAPI.addComment(discussionID: postId, body: text) }
     }
 
-    public func addReply(to postId: String, commentId: String, text: String) {
-        guard !text.isEmpty else { return }
-        Task {
-            guard let dto = try? await AlineAPI.addComment(discussionID: postId, body: text, parentID: commentId),
-                  let postIndex = posts.firstIndex(where: { $0.id == postId }) else { return }
-            // Replies are one level deep: the backend files a reply-to-a-reply under its top-level comment
-            let parentId = dto.parentId ?? commentId
-            if let commentIndex = posts[postIndex].comments.firstIndex(where: { $0.id == parentId }) {
-                posts[postIndex].comments[commentIndex].replies.append(DiscussionComment(dto: dto))
-            }
-            posts[postIndex].serverCommentsCount = (posts[postIndex].serverCommentsCount ?? 0) + 1
-        }
+    @discardableResult
+    public func addReply(to postId: String, commentId: String, text: String) -> Task<Bool, Never> {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Task { false } }
+        return mutateBackendPost(postId, label: "Add reply") { _ = try await AlineAPI.addComment(discussionID: postId, body: text, parentID: commentId) }
     }
 
     public func toggleLikeComment(postId: String, commentId: String) {
-        guard let postIndex = posts.firstIndex(where: { $0.id == postId }) else { return }
-        if let commentIndex = posts[postIndex].comments.firstIndex(where: { $0.id == commentId }) {
-            posts[postIndex].comments[commentIndex].isLiked.toggle()
-            posts[postIndex].comments[commentIndex].likesCount += posts[postIndex].comments[commentIndex].isLiked ? 1 : -1
-        } else {
-            for (cIndex, comment) in posts[postIndex].comments.enumerated() {
-                if let rIndex = comment.replies.firstIndex(where: { $0.id == commentId }) {
-                    posts[postIndex].comments[cIndex].replies[rIndex].isLiked.toggle()
-                    posts[postIndex].comments[cIndex].replies[rIndex].likesCount += posts[postIndex].comments[cIndex].replies[rIndex].isLiked ? 1 : -1
-                    break
-                }
-            }
-        }
-        Task { _ = try? await AlineAPI.toggleCommentLike(commentId) }
+        mutateBackendPost(postId, label: "Like comment") { _ = try await AlineAPI.toggleCommentLike(commentId) }
     }
 
     public func incrementShare(for postId: String) {
-        if let index = posts.firstIndex(where: { $0.id == postId }) {
-            posts[index].sharesCount += 1
-        }
-        Task { _ = try? await AlineAPI.share(discussionID: postId) }
+        mutateBackendPost(postId, label: "Share discussion") { _ = try await AlineAPI.share(discussionID: postId) }
     }
 
     public func deleteComment(postId: String, commentId: String) {
-        guard let postIndex = posts.firstIndex(where: { $0.id == postId }) else { return }
-        var removed = 0
-        if let commentIndex = posts[postIndex].comments.firstIndex(where: { $0.id == commentId }) {
-            removed = 1 + posts[postIndex].comments[commentIndex].replies.count
-            posts[postIndex].comments.remove(at: commentIndex)
-        } else {
-            for cIndex in 0..<posts[postIndex].comments.count {
-                if let rIndex = posts[postIndex].comments[cIndex].replies.firstIndex(where: { $0.id == commentId }) {
-                    posts[postIndex].comments[cIndex].replies.remove(at: rIndex)
-                    removed = 1
-                    break
-                }
-            }
-        }
-        posts[postIndex].serverCommentsCount = max(0, (posts[postIndex].serverCommentsCount ?? 0) - removed)
-        Task { try? await AlineAPI.deleteComment(commentId) }
+        mutateBackendPost(postId, label: "Delete comment") { try await AlineAPI.deleteComment(commentId) }
     }
 
     public init() {}
@@ -1488,6 +1176,7 @@ public final class CommunityViewModel: ObservableObject {
 // MARK: - Interview Prep ViewModel
 @MainActor
 public final class InterviewPrepViewModel: ObservableObject {
+    func backendUpvoteCommitted() { upvoteFeedback += 1 }
     @Published public var questions: [InterviewQuestion] = []
     
     // Multiple selection support (Items 3 & 4)
@@ -1501,6 +1190,8 @@ public final class InterviewPrepViewModel: ObservableObject {
     @Published public var revealedApproaches: Set<String> = []
     @Published public var revealedSolutions: Set<String> = []
     @Published public var isGeneratingAISolution: [String: Bool] = [:]
+    @Published public var generatedSolutions: [String: String] = [:]
+    @Published public var aiError: String?
     
     @Published public var showContributeSheet: Bool = false
     @Published public var showAllCompaniesSheet: Bool = false
@@ -1529,8 +1220,10 @@ public final class InterviewPrepViewModel: ObservableObject {
     @Published public var wizardSelectedTopic: QuestionTopic? = nil
     @Published public var wizardSelectedTopics: Set<QuestionTopic> = []
     @Published public var wizardSearchQuery: String = ""
+    @Published public var sourceOpportunity: Opportunity? = nil
 
     public func startWizardFromCompany(_ company: String) {
+        sourceOpportunity = nil
         wizardEntry = .company
         wizardSelectedCompany = company
         wizardSelectedRole = nil
@@ -1542,6 +1235,7 @@ public final class InterviewPrepViewModel: ObservableObject {
     }
 
     public func startWizardFromRole(_ role: String) {
+        sourceOpportunity = nil
         wizardEntry = .role
         wizardSelectedRole = role
         wizardSelectedCompany = nil
@@ -1553,6 +1247,7 @@ public final class InterviewPrepViewModel: ObservableObject {
     }
 
     public func startWizardFromTopic(_ topic: QuestionTopic) {
+        sourceOpportunity = nil
         wizardEntry = .topic
         wizardSelectedTopic = topic
         wizardSelectedTopics = [topic]
@@ -1561,6 +1256,114 @@ public final class InterviewPrepViewModel: ObservableObject {
         wizardStep = 1
         wizardSearchQuery = ""
         wizardActive = true
+    }
+
+    /// Launches Interview Questions directly with Company, Role, and Skill/Topic filters pre-applied from a job listing
+    public func startWizardFromOpportunity(_ opportunity: Opportunity) {
+        let resolvedCompany = opportunity.companyName
+        let resolvedRole = Self.resolveCanonicalRole(from: opportunity.roleTitle)
+        let resolvedTopics = Self.resolveTopics(from: opportunity)
+
+        sourceOpportunity = opportunity
+        wizardEntry = .company
+        wizardSelectedCompany = resolvedCompany
+        wizardSelectedRole = resolvedRole
+        wizardSelectedTopics = resolvedTopics
+        wizardSelectedTopic = resolvedTopics.first
+        wizardSearchQuery = ""
+        wizardStep = 3
+        wizardActive = true
+
+        // Keep top-level filters in sync as well
+        selectedCompanies = [resolvedCompany]
+        selectedRoles = [resolvedRole]
+        selectedTopics = resolvedTopics
+    }
+
+    private static func resolveCanonicalRole(from roleTitle: String) -> String {
+        let lower = roleTitle.lowercased()
+        if lower.contains("ios") || lower.contains("android") || lower.contains("mobile") {
+            return "iOS / Mobile Engineer"
+        }
+        if lower.contains("frontend") || lower.contains("ui ") {
+            return "Frontend Engineer"
+        }
+        if lower.contains("full stack") || lower.contains("fullstack") {
+            return "Full Stack Engineer"
+        }
+        if lower.contains("backend") {
+            return "Backend Engineer"
+        }
+        if lower.contains("ml") || lower.contains("ai") || lower.contains("machine learning") || lower.contains("research") || lower.contains("rl") {
+            return "AI/ML Engineer"
+        }
+        if lower.contains("data analyst") {
+            return "Data Analyst"
+        }
+        if lower.contains("data engineer") || lower.contains("big data") || lower.contains("spark") || lower.contains("lakehouse") {
+            return "Data Engineer"
+        }
+        if lower.contains("product manager") || lower.contains("product ") {
+            return "Product Manager"
+        }
+        if lower.contains("devops") || lower.contains("infrastructure") || lower.contains("sre") || lower.contains("site reliability") {
+            return "DevOps Engineer"
+        }
+        if lower.contains("cloud") {
+            return "Cloud Solutions Architect"
+        }
+        if lower.contains("security") {
+            return "Cybersecurity Analyst"
+        }
+        if lower.contains("quant") {
+            return "Quantitative Analyst"
+        }
+        return "Software Engineer"
+    }
+
+    private static func resolveTopics(from opportunity: Opportunity) -> Set<QuestionTopic> {
+        let combined = ([opportunity.roleTitle, opportunity.aboutRole] + opportunity.skills).joined(separator: " ").lowercased()
+        var topics: Set<QuestionTopic> = []
+
+        let dsaKeywords = ["dsa", "algorithm", "data structure", "array", "java", "c++", "python", "go", "rust", "swift", "kotlin", "coding", "problem solving"]
+        if dsaKeywords.contains(where: { combined.contains($0) }) {
+            topics.insert(.dsa)
+        }
+
+        let sysDesignKeywords = ["system design", "distributed", "microservice", "architecture", "kafka", "redis", "scalab", "api", "kubernetes", "docker"]
+        if sysDesignKeywords.contains(where: { combined.contains($0) }) {
+            topics.insert(.systemDesign)
+        }
+
+        let dbKeywords = ["sql", "mysql", "postgres", "database", "dbms", "mongodb", "nosql", "spark", "lakehouse"]
+        if dbKeywords.contains(where: { combined.contains($0) }) {
+            topics.insert(.dbms)
+        }
+
+        let netKeywords = ["network", "tcp", "http", "grpc", "websocket", "rest"]
+        if netKeywords.contains(where: { combined.contains($0) }) {
+            topics.insert(.networking)
+        }
+
+        let osKeywords = ["operating system", "linux", "kernel", "concurren", "multithread", "embedded"]
+        if osKeywords.contains(where: { combined.contains($0) }) {
+            topics.insert(.os)
+        }
+
+        let coreKeywords = ["core cs", "oop", "object-oriented", "compiler", "llvm"]
+        if coreKeywords.contains(where: { combined.contains($0) }) {
+            topics.insert(.coreCS)
+        }
+
+        let aiKeywords = ["pytorch", "tensorflow", "deep learning", "machine learning", "llm", "rlhf", "nlp", "computer vision", "ai ", " ml"]
+        if aiKeywords.contains(where: { combined.contains($0) }) {
+            topics.insert(.aiMl)
+        }
+
+        if topics.isEmpty {
+            topics = [.dsa, .coreCS]
+        }
+        return topics
     }
 
     public func toggleWizardTopic(_ topic: QuestionTopic) {
@@ -1573,6 +1376,7 @@ public final class InterviewPrepViewModel: ObservableObject {
     }
 
     public func resetWizard() {
+        sourceOpportunity = nil
         wizardActive = false
         wizardStep = 1
         wizardSelectedCompany = nil
@@ -1760,46 +1564,25 @@ public final class InterviewPrepViewModel: ObservableObject {
         searchQuery = ""
     }
 
-    public func toggleUpvote(for questionId: String) {
-        guard let question = questions.first(where: { $0.id == questionId }) else { return }
-        toggleUpvote(for: question)
+    /// Counts question upvotes (not removals); the app plays a medium tap on each
+    @Published public private(set) var upvoteFeedback: Int = 0
+
+    @discardableResult
+    public func toggleUpvote(for questionId: String) -> Task<Bool, Never> {
+        mutateBackendQuestion(questionId, save: false)
     }
 
-    public func toggleUpvote(for question: InterviewQuestion) {
-        guard let index = questions.firstIndex(where: { $0.id == question.id }) else { return }
-        questions[index].isUpvoted.toggle()
-        questions[index].upvotesCount += questions[index].isUpvoted ? 1 : -1
-        Task {
-            guard let upvoted = try? await AlineAPI.toggleUpvote(questionID: question.id),
-                  let i = questions.firstIndex(where: { $0.id == question.id }), questions[i].isUpvoted != upvoted else { return }
-            questions[i].isUpvoted = upvoted
-            questions[i].upvotesCount += upvoted ? 1 : -1
-        }
+    @discardableResult
+    public func toggleUpvote(for question: InterviewQuestion) -> Task<Bool, Never> {
+        mutateBackendQuestion(question.id, save: false)
     }
 
     public func toggleSave(for questionId: String) {
-        guard let question = questions.first(where: { $0.id == questionId }) else { return }
-        toggleSave(for: question)
+        mutateBackendQuestion(questionId, save: true)
     }
 
     public func toggleSave(for question: InterviewQuestion) {
-        guard let index = questions.firstIndex(where: { $0.id == question.id }) else { return }
-        questions[index].isSaved.toggle()
-        Task {
-            guard let saved = try? await AlineAPI.toggleSave(questionID: question.id),
-                  let i = questions.firstIndex(where: { $0.id == question.id }) else { return }
-            questions[i].isSaved = saved
-        }
-    }
-
-    public func load() async {
-        guard let fetched = try? await AlineAPI.interviewQuestions() else { return }
-        // Keep on-device AI solutions already generated this session
-        let aiAnswers = Dictionary(uniqueKeysWithValues: questions.compactMap { q in q.aiGeneratedAnswer.map { (q.id, $0) } })
-        questions = fetched.map { dto in
-            let question = InterviewQuestion(dto: dto)
-            return aiAnswers[dto.id].map { question.withAIAnswer($0) } ?? question
-        }
+        mutateBackendQuestion(question.id, save: true)
     }
 
     public func toggleHint(for id: String) {
@@ -1838,25 +1621,31 @@ public final class InterviewPrepViewModel: ObservableObject {
         revealedSolutions.insert(id)
     }
 
-    /// Writes a solution with the on-device model for a question nobody answered yet. The
-    /// detail screen labels it as AI-written; it stays on this device.
     public func generateAISolution(for id: String) {
-        guard let question = questions.first(where: { $0.id == id }) else { return }
+        guard isGeneratingAISolution[id] != true, let question = questions.first(where: { $0.id == id }) else { return }
+        if generatedSolutions[id] != nil { revealedSolutions.insert(id); return }
+        let epoch = BackendSession.shared.generation
         isGeneratingAISolution[id] = true
-        Task {
-            let solution = await OnDeviceAI.solve(
-                question: question.questionText, topic: question.topic.rawValue,
-                company: question.companyName, role: question.role
-            )
-            let text = solution.map { "\($0.approach)\n\n\($0.fullAnswer)" } ?? OnDeviceAI.unavailableMessage
-            if let index = questions.firstIndex(where: { $0.id == id }) {
-                questions[index] = questions[index].withAIAnswer(text)
+        aiError = nil
+        Task { @MainActor in
+            defer { if BackendSession.shared.generation == epoch { isGeneratingAISolution[id] = false } }
+            do {
+                let solution = try await OnDeviceAI.solution(for: question)
+                guard !Task.isCancelled, BackendSession.shared.generation == epoch, questions.contains(where: { $0.id == id && $0.questionText == question.questionText }) else { return }
+                generatedSolutions[id] = solution
+                revealedSolutions.insert(id)
+                let saved = await BackendSession.shared.write("Save AI solution") {
+                    try await AlineAPI.saveAISolution(questionID: id, answer: solution)
+                    return {}
+                }.value
+                if !saved, BackendSession.shared.generation == epoch { aiError = "The answer is available here, but it couldn’t be saved to the server." }
+            } catch {
+                if BackendSession.shared.generation == epoch { aiError = error.localizedDescription }
             }
-            isGeneratingAISolution[id] = false
-            revealedSolutions.insert(id)
         }
     }
 
+    @discardableResult
     public func addQuestion(
         questionText: String,
         topic: QuestionTopic,
@@ -1866,43 +1655,11 @@ public final class InterviewPrepViewModel: ObservableObject {
         hint: String?,
         approach: String?,
         answer: String?
-    ) {
-        let trimmedAnswer = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasProvidedAnswer = !(trimmedAnswer?.isEmpty ?? true)
-        // Shown right away (the contribute flow jumps straight to it), replaced by the saved copy
-        let placeholderID = "pending-\(UUID().uuidString)"
-        let pending = InterviewQuestion(
-            id: placeholderID,
-            questionText: questionText,
-            topic: topic,
-            companyName: company.isEmpty ? nil : company,
-            role: role.isEmpty ? nil : role,
-            difficulty: difficulty,
-            upvotesCount: 1,
-            isUpvoted: true,
-            isSaved: false,
-            hint: (hint?.isEmpty ?? true) ? nil : hint,
-            approach: (approach?.isEmpty ?? true) ? nil : approach,
-            answer: hasProvidedAnswer ? trimmedAnswer : nil,
-            aiGeneratedAnswer: nil,
-            hasAIGeneratedSolution: !hasProvidedAnswer,
-            isCommunityReported: true
-        )
-        questions.insert(pending, at: 0)
-
-        Task {
-            let request = CreateQuestionRequest(
-                deviceId: DeviceIdentity.deviceID, question: questionText, topic: topic.rawValue,
-                company: pending.companyName, role: pending.role, difficulty: difficulty,
-                hint: pending.hint, approach: pending.approach, answer: pending.answer
-            )
-            guard let saved = try? await AlineAPI.createQuestion(request) else {
-                questions.removeAll { $0.id == placeholderID }
-                return
-            }
-            if let index = questions.firstIndex(where: { $0.id == placeholderID }) {
-                questions[index] = InterviewQuestion(dto: saved)
-            }
+    ) -> Task<Bool, Never> {
+        BackendSession.shared.write("Contribute interview question") {
+            let request = CreateQuestionRequest(deviceId: DeviceIdentity.deviceID, question: questionText, topic: topic.rawValue, company: company.isEmpty ? nil : company, role: role.isEmpty ? nil : role, difficulty: difficulty, hint: hint, approach: approach, answer: answer)
+            let dto = try await AlineAPI.createQuestion(request)
+            return { self.questions.insert(InterviewQuestion(dto: dto), at: 0) }
         }
     }
 
@@ -1954,8 +1711,6 @@ public final class InterviewPrepViewModel: ObservableObject {
 // MARK: - Profile Update Notification
 public extension Notification.Name {
     static let userProfileDidUpdate = Notification.Name("AlineUserProfileDidUpdateNotification")
-    /// A profile/preferences/achievements change reached the backend (recommendations depend on it)
-    static let profileDidSave = Notification.Name("AlineProfileDidSave")
 }
 
 // MARK: - Profile & Preferences ViewModel
@@ -1968,152 +1723,135 @@ public final class ProfileViewModel: ObservableObject {
     @Published public var showPreferencesSheet: Bool = false
     @Published public var showAddAchievementSheet: Bool = false
     @Published public var selectedAchievement: AchievementItem? = nil
-    /// True once the backend profile has been read at least once this session
-    @Published public private(set) var hasLoaded: Bool = false
 
     public var onProfileUpdated: ((UserProfile) -> Void)? = nil
 
     public init() {
-        // Cached copy, so the profile isn't blank while the backend is reached
-        if let data = UserDefaults.standard.data(forKey: "savedUserProfile"),
-           let decoded = try? JSONDecoder().decode(UserProfile.self, from: data) {
-            profile = decoded
-        } else {
-            profile.name = UserDefaults.standard.string(forKey: "userFullName") ?? ""
-        }
-        if let data = UserDefaults.standard.data(forKey: "savedUserAchievements"),
-           let decoded = try? JSONDecoder().decode([AchievementItem].self, from: data) {
-            achievements = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: "savedCareerPreferences"),
-           let decoded = try? JSONDecoder().decode(CareerPreferences.self, from: data) {
-            preferences = decoded
-        }
-    }
-
-    /// Reads the profile, achievements and preferences from the backend.
-    public func load() async {
-        guard let dto = try? await AlineAPI.profile() else { return }
-        let signedInName = UserDefaults.standard.string(forKey: "userFullName") ?? ""
-        var loaded = UserProfile(dto: dto, fallbackName: signedInName)
-        if loaded.name.isEmpty { loaded.name = signedInName }
-        profile = loaded
-        achievements = dto.achievements.map(AchievementItem.init(dto:))
-        if let prefs = dto.preferences {
-            var updated = CareerPreferences(dto: prefs)
-            updated.isPushAllowedByOS = preferences.isPushAllowedByOS
-            preferences = updated
-        }
-        cacheLocally()
-        hasLoaded = true
-        // A name typed at sign-up that the backend doesn't have yet
-        if dto.name == nil, !signedInName.isEmpty {
-            var request = ProfileUpdateRequest(deviceId: DeviceIdentity.deviceID)
-            request.name = signedInName
-            Task { try? await AlineAPI.updateProfile(request) }
-        }
-        onProfileUpdated?(profile)
+        profile.name = UserDefaults.standard.string(forKey: "userFullName") ?? ""
     }
 
     public func syncWithStoredUser() {
-        if let name = UserDefaults.standard.string(forKey: "userFullName"), !name.isEmpty, profile.name.isEmpty {
+        if let name = UserDefaults.standard.string(forKey: "userFullName"), !name.isEmpty {
             self.profile.name = name
         }
+        if let loc = UserDefaults.standard.string(forKey: "userLocation"), !loc.isEmpty {
+            self.profile.location = loc
+        }
+        if let bio = UserDefaults.standard.string(forKey: "userBio"), !bio.isEmpty {
+            self.profile.bio = bio
+        }
     }
 
-    private func cacheLocally() {
-        if let encoded = try? JSONEncoder().encode(profile) {
-            UserDefaults.standard.set(encoded, forKey: "savedUserProfile")
+    @discardableResult
+    public func deleteAchievement(id: String) -> Task<Bool, Never> {
+        BackendSession.shared.write("Delete achievement") {
+            let values = self.achievements.filter { $0.id != id }
+            var request = ProfileUpdateRequest(deviceId: DeviceIdentity.deviceID)
+            request.achievements = values.map(\.dto)
+            _ = try await AlineAPI.updateProfile(request)
+            return { self.achievements = values; self.saveAchievements() }
         }
-        if let encoded = try? JSONEncoder().encode(achievements) {
-            UserDefaults.standard.set(encoded, forKey: "savedUserAchievements")
-        }
-        if let encoded = try? JSONEncoder().encode(preferences) {
-            UserDefaults.standard.set(encoded, forKey: "savedCareerPreferences")
-        }
-        // Keys the resume templates and greeting read through @AppStorage
-        let defaults = UserDefaults.standard
-        defaults.set(profile.name, forKey: "userFullName")
-        defaults.set(profile.location, forKey: "userLocation")
-        defaults.set(profile.bio, forKey: "userBio")
-        defaults.set(profile.education, forKey: "userEducation")
-        defaults.set(profile.institution, forKey: "userInstitution")
-        defaults.set(profile.graduationYear, forKey: "userGraduationYear")
-        defaults.set(profile.linkedInURL, forKey: "userLinkedIn")
-        defaults.set(profile.githubURL, forKey: "userGitHub")
-        defaults.set(profile.portfolioURL, forKey: "userPortfolio")
-    }
-
-    public func deleteAchievement(id: String) {
-        if achievements.contains(where: { $0.id == id && $0.attachmentName != nil }) {
-            AttachmentStore.delete(forAchievement: id)
-        }
-        achievements.removeAll { $0.id == id }
-        saveAchievements()
-        NotificationCenter.default.post(name: .userProfileDidUpdate, object: profile)
     }
 
     public func achievements(in category: AchievementCategory) -> [AchievementItem] {
         achievements.filter { $0.category == category }
     }
 
-    public func upsertAchievement(_ item: AchievementItem) {
-        if item.attachmentName == nil, achievements.contains(where: { $0.id == item.id && $0.attachmentName != nil }) {
-            AttachmentStore.delete(forAchievement: item.id)
+    @discardableResult
+    public func upsertAchievement(_ item: AchievementItem) -> Task<Bool, Never> {
+        BackendSession.shared.write("Save achievement") {
+            let upload = AttachmentStore.pending[item.id]
+            if let upload { try await AttachmentStore.upload(upload, id: item.id) }
+            var values = self.achievements
+            if let index = values.firstIndex(where: { $0.id == item.id }) { values[index] = item }
+            else { values.insert(item, at: 0) }
+            var request = ProfileUpdateRequest(deviceId: DeviceIdentity.deviceID)
+            request.achievements = values.map(\.dto)
+            _ = try await AlineAPI.updateProfile(request)
+            return {
+                self.achievements = values
+                self.saveAchievements()
+                if AttachmentStore.pending[item.id]?.token == upload?.token { AttachmentStore.pending.removeValue(forKey: item.id) }
+            }
         }
-        if let index = achievements.firstIndex(where: { $0.id == item.id }) {
-            achievements[index] = item
-        } else {
-            achievements.insert(item, at: 0)
-        }
-        saveAchievements()
-        NotificationCenter.default.post(name: .userProfileDidUpdate, object: profile)
     }
 
     private func saveAchievements() {
-        cacheLocally()
-        var request = ProfileUpdateRequest(deviceId: DeviceIdentity.deviceID)
-        request.achievements = achievements.map(\.dto)
-        save(request)
+        if let encoded = try? JSONEncoder().encode(achievements) {
+            UserDefaults.standard.set(encoded, forKey: "savedUserAchievements")
+        }
     }
 
-    /// Saves to the backend, then announces it so recommendations re-rank on the saved profile.
-    private func save(_ request: ProfileUpdateRequest) {
-        Task {
-            if (try? await AlineAPI.updateProfile(request)) != nil {
-                NotificationCenter.default.post(name: .profileDidSave, object: nil)
+    @discardableResult
+    public func updateProfile(_ updated: UserProfile) -> Task<Bool, Never> {
+        BackendSession.shared.write("Save profile") {
+            _ = try await AlineAPI.updateProfile(updated.updateRequest())
+            return { [self] in
+                profile = updated
+                // Persist key fields to UserDefaults for @AppStorage bindings
+                UserDefaults.standard.set(updated.name, forKey: "userFullName")
+                UserDefaults.standard.set(updated.location, forKey: "userLocation")
+                UserDefaults.standard.set(updated.bio, forKey: "userBio")
+                UserDefaults.standard.set(updated.education, forKey: "userEducation")
+                UserDefaults.standard.set(updated.institution, forKey: "userInstitution")
+                UserDefaults.standard.set(updated.graduationYear, forKey: "userGraduationYear")
+                UserDefaults.standard.set(updated.linkedInURL, forKey: "userLinkedIn")
+                UserDefaults.standard.set(updated.githubURL, forKey: "userGitHub")
+                UserDefaults.standard.set(updated.portfolioURL, forKey: "userPortfolio")
+        
+                if let encoded = try? JSONEncoder().encode(updated) {
+                    UserDefaults.standard.set(encoded, forKey: "savedUserProfile")
+                }
+        
+                onProfileUpdated?(updated)
+                NotificationCenter.default.post(name: .userProfileDidUpdate, object: updated)
             }
         }
     }
 
-    public func updateProfile(_ updated: UserProfile) {
-        profile = updated
-        cacheLocally()
-        save(updated.updateRequest())
-
-        onProfileUpdated?(updated)
-        NotificationCenter.default.post(name: .userProfileDidUpdate, object: updated)
-    }
-
-    /// The Opportunity Alerts toggle: asks for notification permission when turned on, and saves.
-    public func setJobAlerts(_ enabled: Bool) {
-        Task {
-            var updated = preferences
-            updated.alertsEnabled = enabled
-            if enabled {
-                updated.isPushAllowedByOS = await JobAlerts.requestPermission()
-                JobAlerts.scheduleBackgroundRefresh()
+    @discardableResult
+    public func updatePreferences(_ updated: CareerPreferences) -> Task<Bool, Never> {
+        BackendSession.shared.write("Save preferences") {
+            var request = ProfileUpdateRequest(deviceId: DeviceIdentity.deviceID)
+            request.preferences = updated.dto
+            _ = try await AlineAPI.updateProfile(request)
+            return { [self] in
+                preferences = updated
+                // Discover reorders by these cities (see MainAppView)
+                UserDefaults.standard.set(updated.preferredLocations, forKey: PreferredLocations.citiesKey)
+                UserDefaults.standard.set(updated.isOpenToAnyLocation, forKey: PreferredLocations.anyKey)
             }
-            updatePreferences(updated)
         }
     }
 
-    public func updatePreferences(_ updated: CareerPreferences) {
-        preferences = updated
-        cacheLocally()
-        var request = ProfileUpdateRequest(deviceId: DeviceIdentity.deviceID)
-        request.preferences = updated.dto
-        save(request)
-        onProfileUpdated?(profile)
+    /// Loads the cities saved by onboarding into Career Preferences
+    public func loadSavedLocations() {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: PreferredLocations.citiesKey) != nil else { return }
+        preferences.preferredLocations = defaults.stringArray(forKey: PreferredLocations.citiesKey) ?? []
+        preferences.isOpenToAnyLocation = defaults.bool(forKey: PreferredLocations.anyKey)
+    }
+}
+
+// MARK: - Preferred locations (saved by onboarding and Career Preferences)
+public enum PreferredLocations {
+    static let citiesKey = "preferredLocations"
+    static let anyKey = "openToAnyLocation"
+
+    /// Place names a picked city covers, e.g. "Delhi NCR" also means jobs listed in Gurugram or Noida
+    public static func places(for city: String) -> [String] {
+        switch city.lowercased() {
+        case "delhi ncr", "delhi": return ["Delhi", "Gurugram", "Gurgaon", "Noida", "Ghaziabad", "Faridabad"]
+        case "bengaluru", "bangalore": return ["Bengaluru", "Bangalore"]
+        case "mumbai": return ["Mumbai", "Navi Mumbai", "Thane"]
+        default: return [city]
+        }
+    }
+
+    /// Saved preferred cities; empty when none were picked or the user is open to any location
+    public static func saved() -> [String] {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: anyKey) { return [] }
+        return defaults.stringArray(forKey: citiesKey) ?? []
     }
 }

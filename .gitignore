@@ -13,3 +13,10 @@ Aline-iOS/Aline.xcodeproj/project.xcworkspace/xcuserdata/
 Aline-iOS/build/
 DerivedData/
 *.xcuserstate
+
+# Private configuration and signing material
+.env
+.env.*
+*.p8
+*.pem
+*.key

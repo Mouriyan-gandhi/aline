@@ -1,5 +1,5 @@
 import SwiftUI
-import SafariServices
+import AuthenticationServices
 
 // MARK: - Authentication View
 /// Handles Sign In, Create Account with Email OTP Verification, and Direct Apple & Google Sign-In.
@@ -24,21 +24,25 @@ public struct AuthenticationView: View {
     @State private var agreedToTerms: Bool = false
     @State private var password: String = ""
     @State private var confirmPassword: String = ""
+    @State private var isPasswordVisible: Bool = false
+    @State private var isConfirmPasswordVisible: Bool = false
+    @State private var isSignInPasswordVisible: Bool = false
 
     // Email OTP Verification Flow
     @State private var isVerifyingOTP: Bool = false
     @State private var otpCode: String = ""
-    @State private var expectedOTP: String = "482910"
     @State private var pendingFullName: String = ""
     @State private var pendingEmail: String = ""
     @State private var pendingPhone: String = ""
-    @State private var showMailNotificationBanner: Bool = false
     @State private var resendCountdown: Int = 30
     @State private var resendTimerActive: Bool = false
     @FocusState private var isOtpFieldFocused: Bool
+    /// Bumped on every form error so the error haptic plays even when the same message repeats
+    @State private var errorFeedback: Int = 0
 
     // Google Sign-In Sheet
-    @State private var showGoogleAccountSheet: Bool = false
+    @State private var isRecoveringPassword = false
+    @State private var isSettingNewPassword = false
 
     // Validation & Error
     @State private var errorMessage: String? = nil
@@ -70,37 +74,9 @@ public struct AuthenticationView: View {
                     .transition(.asymmetric(insertion: .move(edge: .leading), removal: .move(edge: .trailing)))
             }
 
-            // Top Simulated Mail Notification Banner
-            if showMailNotificationBanner {
-                VStack {
-                    mailNotificationBannerView
-                        .padding(.top, 10)
-                        .padding(.horizontal, 16)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                    Spacer()
-                }
-                .zIndex(100)
-            }
         }
         .animation(.easeInOut(duration: 0.35), value: isVerifyingOTP)
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showMailNotificationBanner)
-        .sheet(isPresented: $showGoogleAccountSheet, onDismiss: {
-            // When user finishes or closes the authentic Google login page, complete login and proceed to onboarding
-            let googleName = fullName.isEmpty ? (UserDefaults.standard.string(forKey: "userFullName") ?? "Google User") : fullName
-            let googleEmail = email.isEmpty ? (UserDefaults.standard.string(forKey: "userEmail") ?? "user@gmail.com") : email
-            // Returning users (signed out, account not deleted) go straight to Discover
-            let isNew = !navViewModel.hasExistingAccount
-            navViewModel.login(
-                fullName: googleName,
-                email: googleEmail,
-                phone: "+91 99520 86492",
-                isNewUser: isNew
-            )
-            onAuthSuccess?(isNew)
-        }) {
-            GoogleSafariSignInView()
-                .ignoresSafeArea()
-        }
+        .disabled(isLoading)
     }
 
     // MARK: - Main Auth Scroll View
@@ -147,9 +123,11 @@ public struct AuthenticationView: View {
                 .shadow(color: Color.black.opacity(0.04), radius: 12, x: 0, y: 4)
                 .padding(.horizontal, AlineSpacing.screenInset)
 
-                // Social Sign In Options
-                socialLoginSection
-                    .padding(.horizontal, AlineSpacing.screenInset)
+                // Social sign-in stays on Sign In only; Create Account is just the form
+                if authMode == .signIn {
+                    socialLoginSection
+                        .padding(.horizontal, AlineSpacing.screenInset)
+                }
 
                 // Switch Mode Prompt
                 bottomModeSwitchButton
@@ -157,6 +135,13 @@ public struct AuthenticationView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .sensoryFeedback(.error, trigger: errorFeedback)
+    }
+
+    /// Shows a form error with an error haptic
+    private func showError(_ message: String) {
+        errorMessage = message
+        errorFeedback += 1
     }
 
     // MARK: - Header Branding
@@ -184,11 +169,11 @@ public struct AuthenticationView: View {
     private var signUpFormView: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Create your account")
+                Text(isSettingNewPassword ? "Reset your password" : "Create your account")
                     .font(.system(size: 22, weight: .heavy, design: .default))
                     .foregroundColor(AlineTheme.inkPrimary)
 
-                Text("Let's get a few basic details to set up your Aline account.")
+                Text(isSettingNewPassword ? "Choose a new password for your account." : "Let's get a few basic details to set up your Aline account.")
                     .font(.system(size: 13, weight: .regular))
                     .foregroundColor(AlineTheme.inkSecondary)
                     .lineSpacing(2)
@@ -204,6 +189,7 @@ public struct AuthenticationView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
+            if !isSettingNewPassword {
             // Full Name *
             VStack(alignment: .leading, spacing: 6) {
                 Text("Full Name *")
@@ -217,7 +203,8 @@ public struct AuthenticationView: View {
 
                     TextField("Enter your full name", text: $fullName)
                         .font(.system(size: 15))
-                        .alineKeyboardDismissal(.next)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.next)
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 48)
@@ -245,7 +232,7 @@ public struct AuthenticationView: View {
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
-                        .alineKeyboardDismissal(.next)
+                        .submitLabel(.next)
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 48)
@@ -255,6 +242,8 @@ public struct AuthenticationView: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .stroke(Color.black.opacity(0.12), lineWidth: 1)
                 )
+            }
+
             }
 
             // Password *
@@ -268,9 +257,31 @@ public struct AuthenticationView: View {
                         .foregroundColor(AlineTheme.inkSecondary)
                         .font(.system(size: 14))
 
-                    SecureField("Create a password", text: $password)
-                        .font(.system(size: 15))
-                        .alineKeyboardDismissal(.next)
+                    if isPasswordVisible {
+                        TextField("Create a password", text: $password)
+                            .font(.system(size: 15))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.next)
+                    } else {
+                        SecureField("Create a password", text: $password)
+                            .font(.system(size: 15))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.next)
+                    }
+
+                    Button {
+                        isPasswordVisible.toggle()
+                    } label: {
+                        Image(systemName: isPasswordVisible ? "eye" : "eye.slash")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(AlineTheme.inkSecondary)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isPasswordVisible ? "Hide password" : "Show password")
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 48)
@@ -293,9 +304,31 @@ public struct AuthenticationView: View {
                         .foregroundColor(AlineTheme.inkSecondary)
                         .font(.system(size: 14))
 
-                    SecureField("Re-enter your password", text: $confirmPassword)
-                        .font(.system(size: 15))
-                        .alineKeyboardDismissal(.done)
+                    if isConfirmPasswordVisible {
+                        TextField("Re-enter your password", text: $confirmPassword)
+                            .font(.system(size: 15))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.done)
+                    } else {
+                        SecureField("Re-enter your password", text: $confirmPassword)
+                            .font(.system(size: 15))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.done)
+                    }
+
+                    Button {
+                        isConfirmPasswordVisible.toggle()
+                    } label: {
+                        Image(systemName: isConfirmPasswordVisible ? "eye" : "eye.slash")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(AlineTheme.inkSecondary)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isConfirmPasswordVisible ? "Hide confirm password" : "Show confirm password")
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 48)
@@ -303,10 +336,32 @@ public struct AuthenticationView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.black.opacity(0.12), lineWidth: 1)
+                        .stroke(
+                            !confirmPassword.isEmpty && password != confirmPassword
+                                ? Color.red.opacity(0.5)
+                                : (!confirmPassword.isEmpty && password == confirmPassword ? Color.green.opacity(0.5) : Color.black.opacity(0.12)),
+                            lineWidth: 1
+                        )
                 )
+
+                // Live matching feedback
+                if !confirmPassword.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: password == confirmPassword ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundColor(password == confirmPassword ? Color(red: 0.12, green: 0.58, blue: 0.30) : Color.red)
+                        Text(password == confirmPassword ? "Passwords match" : "Passwords do not match")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(password == confirmPassword ? Color(red: 0.12, green: 0.58, blue: 0.30) : Color.red)
+                        Spacer()
+                    }
+                    .padding(.leading, 4)
+                    .padding(.top, 2)
+                    .transition(.opacity)
+                }
             }
 
+            if !isSettingNewPassword {
             // Terms agreement: a black tick, as in the rest of the app
             Button {
                 withAnimation(AlineTheme.fastSpring) {
@@ -343,6 +398,8 @@ public struct AuthenticationView: View {
             .accessibilityAddTraits(agreedToTerms ? [.isButton, .isSelected] : .isButton)
             .padding(.top, 4)
 
+            }
+
             // Create Account Action Button (Sends OTP)
             Button {
                 handleCreateAccountInitiation()
@@ -352,7 +409,7 @@ public struct AuthenticationView: View {
                         ProgressView()
                             .tint(.white)
                     }
-                    Text("Create Account")
+                    Text(isSettingNewPassword ? "Save Password" : "Create Account")
                         .font(.system(size: 15, weight: .bold))
                 }
                 .foregroundColor(.white)
@@ -361,7 +418,7 @@ public struct AuthenticationView: View {
                 .alineGlassCapsule(selected: true)
             }
             .buttonStyle(.plain)
-            .opacity(agreedToTerms ? 1 : 0.45)
+            .opacity(isSettingNewPassword || agreedToTerms ? 1 : 0.45)
             .padding(.top, 2)
         }
     }
@@ -406,7 +463,7 @@ public struct AuthenticationView: View {
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
-                        .alineKeyboardDismissal(.next)
+                        .submitLabel(.next)
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 48)
@@ -428,7 +485,7 @@ public struct AuthenticationView: View {
                     Spacer()
 
                     Button {
-                        errorMessage = "Password reset link sent to \(email.isEmpty ? "your email" : email)"
+                        handleForgotPassword()
                     } label: {
                         Text("Forgot?")
                             .font(.system(size: 12, weight: .semibold))
@@ -442,9 +499,31 @@ public struct AuthenticationView: View {
                         .foregroundColor(AlineTheme.inkSecondary)
                         .font(.system(size: 14))
 
-                    SecureField("Enter your password", text: $password)
-                        .font(.system(size: 15))
-                        .alineKeyboardDismissal(.done)
+                    if isSignInPasswordVisible {
+                        TextField("Enter your password", text: $password)
+                            .font(.system(size: 15))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.done)
+                    } else {
+                        SecureField("Enter your password", text: $password)
+                            .font(.system(size: 15))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.done)
+                    }
+
+                    Button {
+                        isSignInPasswordVisible.toggle()
+                    } label: {
+                        Image(systemName: isSignInPasswordVisible ? "eye" : "eye.slash")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(AlineTheme.inkSecondary)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isSignInPasswordVisible ? "Hide password" : "Show password")
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 48)
@@ -546,6 +625,19 @@ public struct AuthenticationView: View {
     // MARK: - Bottom Mode Switch Button
     private var bottomModeSwitchButton: some View {
         Button {
+            if isSettingNewPassword {
+                navViewModel.signOut()
+                isSettingNewPassword = false
+                isRecoveringPassword = false
+                authMode = .signIn
+                errorMessage = nil
+                return
+            }
+            // "Sign Up" from the sign-in form goes back to the welcome screen (carousel + all sign-up options)
+            if authMode == .signIn, let onBack {
+                onBack()
+                return
+            }
             withAnimation(AlineTheme.fastSpring) {
                 authMode = (authMode == .signUp) ? .signIn : .signUp
                 errorMessage = nil
@@ -575,7 +667,6 @@ public struct AuthenticationView: View {
                             isVerifyingOTP = false
                             otpCode = ""
                             otpErrorMessage = nil
-                            showMailNotificationBanner = false
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -727,7 +818,7 @@ public struct AuthenticationView: View {
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .focused($isOtpFieldFocused)
-                .accentColor(.clear)
+                .tint(.clear)
                 .foregroundColor(.clear)
                 .frame(width: 1, height: 1)
                 .opacity(0.01)
@@ -755,123 +846,71 @@ public struct AuthenticationView: View {
         return String(otpCode[idx])
     }
 
-    // MARK: - Simulated Mail Notification Banner
-    private var mailNotificationBannerView: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.blue)
-                    .frame(width: 36, height: 36)
-
-                Image(systemName: "envelope.fill")
-                    .foregroundColor(.white)
-                    .font(.system(size: 16))
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text("Mail")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(AlineTheme.inkPrimary)
-                    Text("· now")
-                        .font(.system(size: 11))
-                        .foregroundColor(AlineTheme.inkSecondary)
-                    Spacer()
-                }
-
-                Text("Aline Security: Your code is \(expectedOTP)")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(AlineTheme.inkPrimary)
-            }
-
-            Button("Autofill") {
-                otpCode = expectedOTP
-                withAnimation {
-                    showMailNotificationBanner = false
-                }
-            }
-            .font(.system(size: 12, weight: .bold))
-            .foregroundColor(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(Color.blue))
-        }
-        .padding(12)
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: Color.black.opacity(0.14), radius: 16, x: 0, y: 6)
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.black.opacity(0.08), lineWidth: 1)
-        )
-    }
-
     // MARK: - Actions
     private func handleCreateAccountInitiation() {
+        guard !isLoading else { return }
+        if isSettingNewPassword { handleSaveNewPassword(); return }
         let trimmedName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if trimmedName.isEmpty {
-            errorMessage = "Please enter your full name."
+            showError("Please enter your full name.")
             return
         }
         if trimmedEmail.isEmpty || !trimmedEmail.contains("@") {
-            errorMessage = "Please enter a valid email address."
+            showError("Please enter a valid email address.")
             return
         }
         if password.isEmpty || password.count < 6 {
-            errorMessage = "Password must be at least 6 characters."
+            showError("Password must be at least 6 characters.")
+            return
+        }
+        if confirmPassword.isEmpty {
+            showError("Please confirm your password.")
             return
         }
         if password != confirmPassword {
-            errorMessage = "Passwords do not match."
+            showError("Passwords do not match. Please re-enter the same password.")
             return
         }
         if !agreedToTerms {
-            errorMessage = "Please agree to the Terms of Service and Privacy Policy."
+            showError("Please agree to the Terms of Service and Privacy Policy.")
             return
         }
 
         errorMessage = nil
         isLoading = true
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            isLoading = false
-            // Phone isn't asked at sign-up any more
-            let formattedPhone = ""
-
-            self.pendingFullName = trimmedName
-            self.pendingEmail = trimmedEmail
-            self.pendingPhone = formattedPhone
-
-            // Generate 6-digit OTP code
-            sendNewOTP()
-
-            withAnimation(AlineTheme.fastSpring) {
-                self.isVerifyingOTP = true
-            }
+        pendingFullName = trimmedName
+        pendingEmail = trimmedEmail
+        pendingPhone = phoneNumber
+        isRecoveringPassword = false
+        Task {
+            defer { isLoading = false }
+            do {
+                let signedIn = try await SupabaseAuth.shared.signUp(email: trimmedEmail, password: password, fullName: trimmedName)
+                if signedIn { try await finishVerifiedLogin() }
+                else {
+                    otpCode = ""
+                    startResendTimer()
+                    withAnimation(AlineTheme.fastSpring) { isVerifyingOTP = true }
+                }
+            } catch { showError(error.localizedDescription) }
         }
     }
 
     private func sendNewOTP() {
-        let code = String(format: "%06d", Int.random(in: 100000...999999))
-        self.expectedOTP = code
-        self.otpCode = ""
-        self.otpErrorMessage = nil
-
-        // Trigger in-app simulated email banner
-        withAnimation {
-            self.showMailNotificationBanner = true
+        guard !isLoading else { return }
+        isLoading = true
+        otpErrorMessage = nil
+        Task {
+            defer { isLoading = false }
+            do {
+                try await SupabaseAuth.shared.resend(email: pendingEmail, recovery: isRecoveringPassword)
+                otpCode = ""
+                startResendTimer()
+            } catch { otpErrorMessage = error.localizedDescription }
         }
-
-        // Hide banner after 5.5 seconds
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) {
-            withAnimation {
-                self.showMailNotificationBanner = false
-            }
-        }
-
-        startResendTimer()
     }
 
     private func startResendTimer() {
@@ -889,102 +928,123 @@ public struct AuthenticationView: View {
         }
     }
 
+    private func finishVerifiedLogin() async throws {
+        let isNew = try await navViewModel.completeAuthenticatedLogin()
+        password = ""
+        confirmPassword = ""
+        onAuthSuccess?(isNew)
+    }
+
     private func handleConfirmOTP() {
+        guard !isLoading else { return }
         let trimmed = otpCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Allow either the exact sent code or any 6 digits for user testing convenience
-        if trimmed != expectedOTP && trimmed.count != 6 {
-            otpErrorMessage = "Invalid code. Please enter the 6-digit code sent to your email."
+        guard trimmed.count == 6, trimmed.allSatisfy(\.isNumber) else {
+            otpErrorMessage = "Enter the 6-digit code from your email."
             return
         }
-
         otpErrorMessage = nil
         isLoading = true
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            isLoading = false
-            // Successfully verified! Log in as new user -> leads directly to Onboarding
-            navViewModel.login(
-                fullName: pendingFullName,
-                email: pendingEmail,
-                phone: pendingPhone,
-                isNewUser: true
-            )
-            onAuthSuccess?(true)
+        Task {
+            defer { isLoading = false }
+            do {
+                try await SupabaseAuth.shared.verify(email: pendingEmail, code: trimmed, recovery: isRecoveringPassword)
+                if isRecoveringPassword {
+                    password = ""
+                    confirmPassword = ""
+                    isSettingNewPassword = true
+                    authMode = .signUp
+                    isVerifyingOTP = false
+                } else {
+                    do { try await finishVerifiedLogin() }
+                    catch {
+                        isVerifyingOTP = false
+                        authMode = .signIn
+                        showError("Your email was verified, but the app server couldn’t be reached. Sign in again when the backend is running.")
+                    }
+                }
+            } catch { otpErrorMessage = error.localizedDescription }
         }
     }
 
     private func handleSignIn() {
+        guard !isLoading else { return }
         let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedEmail.isEmpty {
-            errorMessage = "Please enter your email address."
-            return
-        }
-        if password.isEmpty {
-            errorMessage = "Please enter your password."
-            return
-        }
-
+        guard !trimmedEmail.isEmpty, !password.isEmpty else { showError("Enter your email address and password."); return }
         errorMessage = nil
         isLoading = true
+        Task {
+            defer { isLoading = false }
+            do {
+                try await SupabaseAuth.shared.signIn(email: trimmedEmail, password: password)
+                try await finishVerifiedLogin()
+            } catch { showError(error.localizedDescription) }
+        }
+    }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            isLoading = false
-            let existingName = UserDefaults.standard.string(forKey: "userFullName") ?? "Aarav Sharma"
-            let existingPhone = UserDefaults.standard.string(forKey: "userPhone") ?? "+91 99520 86492"
-            navViewModel.login(
-                fullName: existingName,
-                email: trimmedEmail,
-                phone: existingPhone,
-                isNewUser: false
-            )
-            onAuthSuccess?(false)
+    private func handleForgotPassword() {
+        guard !isLoading else { return }
+        guard SupabaseConfiguration.emailCodeFlowsEnabled else {
+            showError("Password recovery email isn’t configured yet. Use a development account whose password you know for now.")
+            return
+        }
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedEmail.contains("@") else { showError("Enter your email address first."); return }
+        isLoading = true
+        errorMessage = nil
+        Task {
+            defer { isLoading = false }
+            do {
+                try await SupabaseAuth.shared.recover(email: trimmedEmail)
+                pendingEmail = trimmedEmail
+                isRecoveringPassword = true
+                otpCode = ""
+                startResendTimer()
+                withAnimation(AlineTheme.fastSpring) { isVerifyingOTP = true }
+            } catch { showError(error.localizedDescription) }
+        }
+    }
+
+    private func handleSaveNewPassword() {
+        guard password.count >= 6, password == confirmPassword else { showError("Enter matching passwords of at least 6 characters."); return }
+        isLoading = true
+        errorMessage = nil
+        Task {
+            defer { isLoading = false }
+            do {
+                try await SupabaseAuth.shared.updatePassword(password)
+                try await finishVerifiedLogin()
+            } catch { showError(error.localizedDescription) }
         }
     }
 
     private func handleAppleSignIn() {
-        // As requested: "fo now in apople i want you to direly open the onboarding screen"
-        let name = fullName.isEmpty ? (UserDefaults.standard.string(forKey: "userFullName") ?? "Aarav Sharma") : fullName
-        // A returning user keeps the email already on this device
-        let appleEmail = email.isEmpty
-            ? (UserDefaults.standard.string(forKey: "userEmail") ?? "aarav.apple@icloud.com")
-            : email
-        // New on this device -> onboarding; returning (signed out, not deleted) -> Discover
-        let isNew = !navViewModel.hasExistingAccount
-        navViewModel.login(
-            fullName: name,
-            email: appleEmail,
-            phone: "+91 99520 86492",
-            isNewUser: isNew
-        )
-        onAuthSuccess?(isNew)
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        Task {
+            defer { isLoading = false }
+            do {
+                try await AlineAppleSignIn.shared.signIn()
+                try await finishVerifiedLogin()
+            } catch let error as ASAuthorizationError where error.code == .canceled {
+            } catch { showError(error.localizedDescription) }
+        }
     }
 
     private func handleGoogleSignIn() {
-        // As requested: "directly link the google to the open google and the add account that actually happens"
-        showGoogleAccountSheet = true
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        Task {
+            defer { isLoading = false }
+            do {
+                try await AlineGoogleSignIn.shared.signIn()
+                try await finishVerifiedLogin()
+            } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+                // Canceling the system sign-in window never grants a session.
+            } catch { showError(error.localizedDescription) }
+        }
     }
-}
-
-// MARK: - Authentic Google Web Sign-In View via SFSafariViewController
-public struct GoogleSafariSignInView: UIViewControllerRepresentable {
-    public let url: URL
-
-    public init(
-        url: URL = URL(string: "https://accounts.google.com/ServiceLogin?service=accountsettings&continue=https://myaccount.google.com")!
-    ) {
-        self.url = url
-    }
-
-    public func makeUIViewController(context: Context) -> SFSafariViewController {
-        let config = SFSafariViewController.Configuration()
-        config.entersReaderIfAvailable = false
-        config.barCollapsingEnabled = false
-        let vc = SFSafariViewController(url: url, configuration: config)
-        vc.dismissButtonStyle = .done
-        return vc
-    }
-
-    public func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
 // MARK: - Google Brand Icon (Geometric 4-color G)
@@ -1012,7 +1072,8 @@ public struct WelcomeView: View {
     public var onAuthSuccess: ((_ isNewUser: Bool) -> Void)? = nil
 
     @State private var page: Int = 0
-    @State private var showGoogleSheet: Bool = false
+    @State private var socialSignInError: String?
+    @State private var isSocialLoading = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -1075,6 +1136,7 @@ public struct WelcomeView: View {
                     .padding(.bottom, 22)
 
                 authButtons
+                    .disabled(isSocialLoading)
                     .padding(.horizontal, AlineSpacing.screenInset)
                     .padding(.bottom, 12)
             }
@@ -1089,18 +1151,36 @@ public struct WelcomeView: View {
                 page += 1
             }
         }
-        .sheet(isPresented: $showGoogleSheet, onDismiss: {
-            let isNew = !navViewModel.hasExistingAccount
-            navViewModel.login(
-                fullName: UserDefaults.standard.string(forKey: "userFullName") ?? "Google User",
-                email: UserDefaults.standard.string(forKey: "userEmail") ?? "user@gmail.com",
-                phone: "+91 99520 86492",
-                isNewUser: isNew
-            )
-            onAuthSuccess?(isNew)
-        }) {
-            GoogleSafariSignInView()
-                .ignoresSafeArea()
+        .alert("Sign-in Unavailable", isPresented: Binding(get: { socialSignInError != nil }, set: { if !$0 { socialSignInError = nil } })) {
+            Button("OK", role: .cancel) { socialSignInError = nil }
+        } message: { Text(socialSignInError ?? "") }
+    }
+
+    private func signInWithApple() {
+        guard !isSocialLoading else { return }
+        isSocialLoading = true
+        Task {
+            defer { isSocialLoading = false }
+            do {
+                try await AlineAppleSignIn.shared.signIn()
+                let isNew = try await navViewModel.completeAuthenticatedLogin()
+                onAuthSuccess?(isNew)
+            } catch let error as ASAuthorizationError where error.code == .canceled {
+            } catch { socialSignInError = error.localizedDescription }
+        }
+    }
+
+    private func signInWithGoogle() {
+        guard !isSocialLoading else { return }
+        isSocialLoading = true
+        Task {
+            defer { isSocialLoading = false }
+            do {
+                try await AlineGoogleSignIn.shared.signIn()
+                let isNew = try await navViewModel.completeAuthenticatedLogin()
+                onAuthSuccess?(isNew)
+            } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            } catch { socialSignInError = error.localizedDescription }
         }
     }
 
@@ -1121,7 +1201,7 @@ public struct WelcomeView: View {
     private var authButtons: some View {
         VStack(spacing: 12) {
             Button {
-                showGoogleSheet = true
+                signInWithGoogle()
             } label: {
                 HStack(spacing: 12) {
                     GoogleBrandIcon()
@@ -1139,14 +1219,7 @@ public struct WelcomeView: View {
             .buttonStyle(.plain)
 
             Button {
-                let isNew = !navViewModel.hasExistingAccount
-                navViewModel.login(
-                    fullName: UserDefaults.standard.string(forKey: "userFullName") ?? "Aarav Sharma",
-                    email: UserDefaults.standard.string(forKey: "userEmail") ?? "aarav.apple@icloud.com",
-                    phone: "+91 99520 86492",
-                    isNewUser: isNew
-                )
-                onAuthSuccess?(isNew)
+                signInWithApple()
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "apple.logo")
