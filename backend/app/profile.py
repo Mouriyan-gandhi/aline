@@ -8,6 +8,7 @@ import json
 
 from fastapi import APIRouter, HTTPException
 from app.auth import account_subject
+from app.account_deletion import request_and_complete
 
 from app.community_db import PROFILE_FIELDS, delete_account, get_or_create_user, update_profile
 from app.profile_schemas import Achievement, ExperienceEntry, ProfileData, ProfileUpdateRequest, ProjectEntry
@@ -54,7 +55,8 @@ def delete_profile(device_id: str) -> dict:
     posts/comments/likes/saves/follows, see community_db.delete_account's cascade). No
     confirmation step here; the client (Account & Privacy's delete flow) owns that UX."""
     if account_subject.get() is not None:
-        raise HTTPException(503, "Full account deletion requires backend admin configuration; no data was deleted")
+        request_and_complete(account_subject.get())
+        return {"deleted": True}
     delete_account(device_id)
     return {"deleted": True}
 

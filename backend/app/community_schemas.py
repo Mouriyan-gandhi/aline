@@ -108,7 +108,13 @@ class CompanyCommunity(BaseModel):
     following: bool
 
 
+class NotificationReadRequest(BaseModel):
+    device_id: str = Field(min_length=1)
+    ids: list[str] = Field(max_length=2000)
+
+
 class NotificationItem(BaseModel):
+    is_read: bool = False
     id: str
     kind: str  # commented_on_post | replied_to_comment | liked_post | liked_comment | new_post
     actor: str

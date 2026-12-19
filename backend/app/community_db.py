@@ -19,7 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from app.auth import account_identity
+from app.auth import account_identity, account_subject
+from fastapi import HTTPException
 from app.database import PostgresConnection, connect_postgres, is_postgres, table_columns, schema_name
 
 DB_PATH = Path(os.environ.get("ALINE_DATA_DIR", str(Path(__file__).resolve().parent.parent / "data"))) / "community.db"
@@ -212,6 +213,49 @@ def init_db() -> None:
                 PRIMARY KEY (user_id, question_id)
             );
 
+            CREATE TABLE IF NOT EXISTS push_devices (
+                token TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                registered_at TEXT NOT NULL,
+                PRIMARY KEY (token, environment)
+            );
+            CREATE TABLE IF NOT EXISTS push_deliveries (
+                token TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                notification_id TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                delivered INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (token, environment, notification_id),
+                FOREIGN KEY (token, environment) REFERENCES push_devices(token, environment) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS opportunity_alert_state (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                seen_job_ids TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS opportunity_notifications (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                job_id TEXT NOT NULL,
+                data TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, job_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS account_deletions (
+                subject TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                requested_at TEXT NOT NULL,
+                completed_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS notification_reads (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                notification_id TEXT NOT NULL,
+                read_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, notification_id)
+            );
+
             CREATE TABLE IF NOT EXISTS question_ai_solutions (
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 question_id TEXT NOT NULL REFERENCES interview_questions(id) ON DELETE CASCADE,
@@ -335,6 +379,12 @@ def init_db() -> None:
 def get_or_create_user(device_id: str, role_title: Optional[str] = None) -> sqlite3.Row:
     device_id = account_identity(device_id)
     with _connection() as conn:
+        subject = account_subject.get() or (device_id.removeprefix("supabase:") if device_id.startswith("supabase:") else None)
+        if subject:
+            if is_postgres(): conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", ("supabase:" + subject,))
+            if conn.execute("SELECT 1 FROM account_deletions WHERE subject = ?", (subject,)).fetchone():
+                raise HTTPException(410, "This account has requested deletion")
+
         row = conn.execute("SELECT * FROM users WHERE device_id = ?", (device_id,)).fetchone()
         if row:
             if not row["avatar"]:
@@ -561,59 +611,60 @@ def update_profile(device_id: str, fields: dict) -> sqlite3.Row:
 
 
 def delete_account(device_id: str) -> None:
-    """Full cascade delete — "delete my account" means actually forgetting everything tied to
-    this identity, not leaving orphaned discussions/comments behind with a dangling user_id.
-    No-op if the device_id has no user row (nothing to delete)."""
+    """Delete app records for an identity; authenticated HTTP deletion uses the outbox."""
     with _connection() as conn:
-        device_id = account_identity(device_id)
-        user = conn.execute("SELECT id FROM users WHERE device_id = ?", (device_id,)).fetchone()
-        if not user:
-            return
-        user_id = user["id"]
-        discussion_ids = [r["id"] for r in conn.execute("SELECT id FROM discussions WHERE user_id = ?", (user_id,))]
-        for discussion_id in discussion_ids:
-            conn.execute(
-                "DELETE FROM comment_likes WHERE comment_id IN (SELECT id FROM comments WHERE discussion_id = ?)",
-                (discussion_id,),
-            )
-            conn.execute("DELETE FROM likes WHERE discussion_id = ?", (discussion_id,))
-            conn.execute("DELETE FROM saved_posts WHERE discussion_id = ?", (discussion_id,))
-            conn.execute("DELETE FROM comments WHERE discussion_id = ?", (discussion_id,))
-        conn.execute("DELETE FROM discussions WHERE user_id = ?", (user_id,))
-        # Own comments elsewhere: their replies and likes go with them, and the counts they
-        # contributed to on other people's posts come back down.
-        own_comments = conn.execute("SELECT id, discussion_id FROM comments WHERE user_id = ?", (user_id,)).fetchall()
-        for comment in own_comments:
-            _delete_comment_tree(conn, comment["id"], comment["discussion_id"])
+        _delete_account_rows(conn, account_identity(device_id))
+
+
+def _delete_account_rows(conn, device_id):
+    user = conn.execute("SELECT id FROM users WHERE device_id = ?", (device_id,)).fetchone()
+    if not user:
+        return
+    user_id = user["id"]
+    discussion_ids = [r["id"] for r in conn.execute("SELECT id FROM discussions WHERE user_id = ?", (user_id,))]
+    for discussion_id in discussion_ids:
         conn.execute(
-            "UPDATE discussions SET likes_count = likes_count - 1 "
-            "WHERE id IN (SELECT discussion_id FROM likes WHERE user_id = ?)", (user_id,),
+            "DELETE FROM comment_likes WHERE comment_id IN (SELECT id FROM comments WHERE discussion_id = ?)",
+            (discussion_id,),
         )
-        conn.execute(
-            "UPDATE comments SET likes_count = likes_count - 1 "
-            "WHERE id IN (SELECT comment_id FROM comment_likes WHERE user_id = ?)", (user_id,),
-        )
-        conn.execute("DELETE FROM comment_likes WHERE user_id = ?", (user_id,))
-        conn.execute(
-            "UPDATE interview_questions SET upvotes_count = upvotes_count - 1 "
-            "WHERE id IN (SELECT question_id FROM question_upvotes WHERE user_id = ?)", (user_id,),
-        )
-        conn.execute("DELETE FROM question_upvotes WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM question_saves WHERE user_id = ?", (user_id,))
-        own_questions = [r["id"] for r in conn.execute("SELECT id FROM interview_questions WHERE user_id = ?", (user_id,))]
-        for question_id in own_questions:
-            conn.execute("DELETE FROM question_upvotes WHERE question_id = ?", (question_id,))
-            conn.execute("DELETE FROM question_saves WHERE question_id = ?", (question_id,))
-        conn.execute("DELETE FROM interview_questions WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM resumes WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM job_marks WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM files WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM job_dismissals WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM likes WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM saved_posts WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM followed_companies WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM feedback WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        conn.execute("DELETE FROM likes WHERE discussion_id = ?", (discussion_id,))
+        conn.execute("DELETE FROM saved_posts WHERE discussion_id = ?", (discussion_id,))
+        conn.execute("DELETE FROM comments WHERE discussion_id = ?", (discussion_id,))
+    conn.execute("DELETE FROM discussions WHERE user_id = ?", (user_id,))
+    # Own comments elsewhere: their replies and likes go with them, and the counts they
+    # contributed to on other people's posts come back down.
+    own_comments = conn.execute("SELECT id, discussion_id FROM comments WHERE user_id = ?", (user_id,)).fetchall()
+    for comment in own_comments:
+        _delete_comment_tree(conn, comment["id"], comment["discussion_id"])
+    conn.execute(
+        "UPDATE discussions SET likes_count = likes_count - 1 "
+        "WHERE id IN (SELECT discussion_id FROM likes WHERE user_id = ?)", (user_id,),
+    )
+    conn.execute(
+        "UPDATE comments SET likes_count = likes_count - 1 "
+        "WHERE id IN (SELECT comment_id FROM comment_likes WHERE user_id = ?)", (user_id,),
+    )
+    conn.execute("DELETE FROM comment_likes WHERE user_id = ?", (user_id,))
+    conn.execute(
+        "UPDATE interview_questions SET upvotes_count = upvotes_count - 1 "
+        "WHERE id IN (SELECT question_id FROM question_upvotes WHERE user_id = ?)", (user_id,),
+    )
+    conn.execute("DELETE FROM question_upvotes WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM question_saves WHERE user_id = ?", (user_id,))
+    own_questions = [r["id"] for r in conn.execute("SELECT id FROM interview_questions WHERE user_id = ?", (user_id,))]
+    for question_id in own_questions:
+        conn.execute("DELETE FROM question_upvotes WHERE question_id = ?", (question_id,))
+        conn.execute("DELETE FROM question_saves WHERE question_id = ?", (question_id,))
+    conn.execute("DELETE FROM interview_questions WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM resumes WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM job_marks WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM files WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM job_dismissals WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM likes WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM saved_posts WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM followed_companies WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM feedback WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 
 # MARK: - Saved posts (bookmarks)
@@ -907,9 +958,29 @@ def list_resumes(user_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def _clear_other_master_flags(conn, user_id, selected_id):
+    if is_postgres(): conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (user_id,))
+    for row in conn.execute("SELECT id, data FROM resumes WHERE user_id = ? AND id != ?", (user_id, selected_id)).fetchall():
+        value = json.loads(row["data"])
+        if value.get("is_default"):
+            value["is_default"] = False
+            conn.execute("UPDATE resumes SET data = ?, updated_at = ? WHERE user_id = ? AND id = ?", (json.dumps(value), _now(), user_id, row["id"]))
+
+
+def set_master_resume(user_id, resume_id):
+    with _connection() as conn:
+        row = conn.execute("SELECT data FROM resumes WHERE user_id = ? AND id = ?", (user_id, resume_id)).fetchone()
+        if row is None: return False
+        _clear_other_master_flags(conn, user_id, resume_id)
+        value = json.loads(row["data"]); value["is_default"] = True
+        conn.execute("UPDATE resumes SET data = ?, updated_at = ? WHERE user_id = ? AND id = ?", (json.dumps(value), _now(), user_id, resume_id))
+    return True
+
+
 def upsert_resume(user_id: str, resume_id: str, data: str) -> dict:
     now = _now()
     with _connection() as conn:
+        if json.loads(data).get("is_default"): _clear_other_master_flags(conn, user_id, resume_id)
         conn.execute(
             """
             INSERT INTO resumes (id, user_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
@@ -927,6 +998,7 @@ def import_resume(user_id: str, resume_id: str, data: str, filename: str, conten
     """Commit the document and its source bytes together; neither survives a failed upload."""
     now = _now()
     with _connection() as conn:
+        if json.loads(data).get("is_default"): _clear_other_master_flags(conn, user_id, resume_id)
         conn.execute(
             """INSERT INTO resumes (id, user_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(user_id, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at""",
@@ -1058,3 +1130,94 @@ def save_ai_solution(user_id: str, question_id: str, answer: str) -> bool:
 def list_ai_solutions(user_id: str) -> list[dict]:
     with _connection() as conn:
         return [dict(row) for row in conn.execute("SELECT question_id, answer, updated_at FROM question_ai_solutions WHERE user_id = ?", (user_id,))]
+
+
+def read_notification_ids(user_id):
+    with _connection() as conn:
+        return {row["notification_id"] for row in conn.execute("SELECT notification_id FROM notification_reads WHERE user_id = ?", (user_id,))}
+
+
+def mark_notifications_read(user_id, identifiers):
+    with _connection() as conn:
+        for identifier in set(identifiers):
+            conn.execute("INSERT INTO notification_reads (user_id, notification_id, read_at) VALUES (?, ?, ?) ON CONFLICT(user_id, notification_id) DO NOTHING", (user_id, identifier, _now()))
+
+
+def request_account_deletion(subject):
+    with _connection() as conn:
+        if is_postgres(): conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", ("supabase:" + subject,))
+        conn.execute("INSERT INTO account_deletions (subject, status, requested_at) VALUES (?, 'pending', ?) ON CONFLICT(subject) DO NOTHING", (subject, _now()))
+
+
+def account_deletion_requested(subject):
+    with _connection() as conn:
+        return conn.execute("SELECT status FROM account_deletions WHERE subject = ?", (subject,)).fetchone() is not None
+
+
+def pending_account_deletions():
+    with _connection() as conn:
+        return [row["subject"] for row in conn.execute("SELECT subject FROM account_deletions WHERE status = 'pending' ORDER BY requested_at LIMIT 10")]
+
+
+def complete_account_deletion(subject):
+    with _connection() as conn:
+        if is_postgres(): conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", ("supabase:" + subject,))
+        _delete_account_rows(conn, "supabase:" + subject)
+        conn.execute("UPDATE account_deletions SET status = 'done', completed_at = ? WHERE subject = ?", (_now(), subject))
+
+
+def record_matching_opportunities(user_id, results, jobs, enabled):
+    eligible = {r["job_id"]:r for r in results if r.get("eligible") and r["score"] >= 80 and r["job_id"] in jobs}
+    with _connection() as conn:
+        if is_postgres(): conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (user_id,))
+        row = conn.execute("SELECT seen_job_ids FROM opportunity_alert_state WHERE user_id = ?", (user_id,)).fetchone()
+        seen = set(json.loads(row["seen_job_ids"])) if row else set()
+        if row and enabled:
+            # A bounded digest avoids flooding a user after a major profile change.
+            new_ids = sorted(eligible.keys() - seen, key=lambda key: (-eligible[key]["score"], key))[:20]
+            for identifier in new_ids:
+                score = eligible[identifier]
+                data = {"job":jobs[identifier].model_dump(),"match_score":score["score"],"matched_skills":score["matched_skills"],"missing_skills":score["missing_skills"]}
+                conn.execute("INSERT INTO opportunity_notifications (user_id, job_id, data, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, job_id) DO NOTHING", (user_id, identifier, json.dumps(data), _now()))
+        combined = seen | eligible.keys()
+        if not row or combined != seen:
+            conn.execute("INSERT INTO opportunity_alert_state (user_id, seen_job_ids) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET seen_job_ids = excluded.seen_job_ids", (user_id, json.dumps(sorted(combined))))
+
+
+def list_opportunity_notifications(user_id):
+    with _connection() as conn:
+        rows = conn.execute("SELECT n.job_id, n.data, n.created_at, EXISTS(SELECT 1 FROM notification_reads r WHERE r.user_id = n.user_id AND r.notification_id = n.job_id) AS is_read FROM opportunity_notifications n WHERE n.user_id = ? ORDER BY n.created_at DESC LIMIT 100", (user_id,)).fetchall()
+    return [{**json.loads(row["data"]), "id":row["job_id"], "created_at":row["created_at"], "is_read":bool(row["is_read"])} for row in rows]
+
+
+def register_push_device(user_id, token, environment):
+    with _connection() as conn:
+        existing = conn.execute("SELECT user_id FROM push_devices WHERE token = ? AND environment = ?", (token, environment)).fetchone()
+        if existing and existing["user_id"] != user_id:
+            conn.execute("DELETE FROM push_devices WHERE token = ? AND environment = ?", (token, environment))
+        conn.execute("INSERT INTO push_devices (token, environment, user_id, registered_at) VALUES (?, ?, ?, ?) ON CONFLICT(token, environment) DO NOTHING", (token, environment, user_id, _now()))
+
+
+def unregister_push_device(user_id, token, environment):
+    with _connection() as conn:
+        conn.execute("DELETE FROM push_devices WHERE user_id = ? AND token = ? AND environment = ?", (user_id, token, environment))
+
+
+def push_devices():
+    with _connection() as conn:
+        return [dict(row) for row in conn.execute("SELECT p.*, u.device_id, u.preferences FROM push_devices p JOIN users u ON u.id = p.user_id LIMIT 100")]
+
+
+def push_delivery_state(token, environment):
+    with _connection() as conn:
+        return {row["notification_id"]:dict(row) for row in conn.execute("SELECT notification_id, attempts, delivered FROM push_deliveries WHERE token = ? AND environment = ?", (token, environment))}
+
+
+def record_push_attempt(token, environment, identifier, delivered):
+    with _connection() as conn:
+        conn.execute("INSERT INTO push_deliveries (token, environment, notification_id, attempts, delivered) VALUES (?, ?, ?, 1, ?) ON CONFLICT(token, environment, notification_id) DO UPDATE SET attempts = push_deliveries.attempts + 1, delivered = excluded.delivered", (token, environment, identifier, int(delivered)))
+
+
+def alert_candidate_users():
+    with _connection() as conn:
+        return [dict(row) for row in conn.execute("SELECT device_id FROM users WHERE device_id LIKE 'supabase:%' AND NOT EXISTS(SELECT 1 FROM account_deletions a WHERE a.subject = substr(users.device_id, 10)) LIMIT 100")]

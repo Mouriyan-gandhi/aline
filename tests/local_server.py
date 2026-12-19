@@ -57,6 +57,10 @@ async def auth_token(request: Request):
         token = data.get('refresh_token')
         if token not in {'fixture-refresh-a', 'fixture-refresh-b'}: raise HTTPException(400, 'Invalid refresh token')
         return auth_tokens('other@example.test' if token.endswith('-b') else 'tester@example.test')
+    if grant == 'id_token':
+        if data.get('provider') != 'apple' or data.get('id_token') != 'fixture-apple-token' or data.get('nonce') != 'fixture-nonce':
+            raise HTTPException(400, 'Invalid Apple identity token')
+        return auth_tokens()
     if grant == 'pkce' and data.get('auth_code') == 'fixture-code' and len(data.get('code_verifier', '')) >= 32:
         return auth_tokens()
     raise HTTPException(400, 'Invalid token request')

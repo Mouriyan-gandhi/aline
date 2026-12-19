@@ -325,5 +325,113 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.post('/interview/questions', json={'device_id': 'alice', 'question': 'Test', 'topic': 'Invalid'}).status_code, 400)
 
 
+    def test_master_resume_skills_drive_matching_and_selection_is_atomic(self):
+        self.request('PUT', '/profile', json={'device_id':'alice','career_stage':'Student','preferences':{'preferred_roles':['Software Engineering']}})
+        before=self.request('GET','/recommendations',params={'device_id':'alice'})
+        self.assertNotIn('Python', before['results'][0]['matched_skills'])
+        self.request('PUT','/resumes/python',json={'device_id':'alice','data':{'id':'python','is_default':True,'analysis_version':1,'skills':['Python'],'experiences':[],'projects':[]}})
+        after=self.request('GET','/recommendations',params={'device_id':'alice'})
+        self.assertIn('Python',after['results'][0]['matched_skills'])
+        self.assertNotIn('Python',self.request('GET','/recommendations',params={'device_id':'bob'})['results'][0]['matched_skills'])
+        self.request('PUT','/resumes/swift',json={'device_id':'alice','data':{'id':'swift','is_default':True,'analysis_version':1,'skills':['Swift']}})
+        values=self.request('GET','/resumes',params={'device_id':'alice'})
+        self.assertEqual([x['id'] for x in values if x['data'].get('is_default')],['swift'])
+        self.request('PUT','/resumes/python/default',json={'device_id':'alice'})
+        values=self.request('GET','/resumes',params={'device_id':'alice'})
+        self.assertEqual([x['id'] for x in values if x['data'].get('is_default')],['python'])
+        self.assertEqual(self.client.put('/resumes/python/default',json={'device_id':'bob'}).status_code,404)
+
+    def test_notification_reads_persist_and_are_account_scoped(self):
+        post=self.request('POST','/community/discussions',json={'device_id':'alice','category':'General Discussion','title':'Read fixture','body':'A question'})
+        self.request('POST','/community/discussions/'+post['id']+'/comments',json={'device_id':'bob','body':'A reply'})
+        notices=self.request('GET','/community/notifications',params={'device_id':'alice'})
+        identifier=notices[0]['id'];self.assertFalse(notices[0]['is_read'])
+        self.request('PUT','/community/notifications/read',json={'device_id':'bob','ids':[identifier]})
+        self.assertFalse(self.request('GET','/community/notifications',params={'device_id':'alice'})[0]['is_read'])
+        self.request('PUT','/community/notifications/read',json={'device_id':'alice','ids':[identifier]})
+        self.assertTrue(self.request('GET','/community/notifications',params={'device_id':'alice'})[0]['is_read'])
+        db.init_db()
+        self.assertTrue(self.request('GET','/community/notifications',params={'device_id':'alice'})[0]['is_read'])
+        self.assertEqual(self.client.put('/community/notifications/read',json={'device_id':'alice','ids':['x'*201]}).status_code,400)
+
+    def test_authenticated_deletion_outbox_retries_without_recreating_accounts(self):
+        from app import auth, account_deletion
+        from fastapi import HTTPException
+        alice='11111111-1111-4111-8111-111111111111'
+        bob='22222222-2222-4222-8222-222222222222'
+        async def verify(token): return alice if token=='a' else bob
+        with patch.dict(os.environ,{'ALINE_AUTH_MODE':'supabase','SUPABASE_SECRET_KEY':'fixture-secret'}), patch.object(auth,'fetch_user',verify):
+            a={'Authorization':'Bearer a'}; b={'Authorization':'Bearer b'}
+            self.request('PUT','/profile',headers=a,json={'device_id':bob,'name':'Alice'})
+            self.request('PUT','/resumes/private',headers=a,json={'device_id':bob,'data':{'title':'Private'}})
+            self.request('PUT','/profile',headers=b,json={'device_id':alice,'name':'Bob'})
+            with patch.object(account_deletion,'delete_auth_user',side_effect=HTTPException(503,'simulated upstream outage')):
+                self.assertEqual(self.client.delete('/profile',headers=a,params={'device_id':bob}).status_code,503)
+            self.assertEqual(self.client.get('/profile',headers=a,params={'device_id':bob}).status_code,410)
+            self.assertIn(alice,db.pending_account_deletions())
+            with patch.object(account_deletion,'delete_auth_user') as remove_auth:
+                self.request('DELETE','/profile',headers=a,params={'device_id':bob})
+                remove_auth.assert_called_once_with(alice)
+            self.assertNotIn(alice,db.pending_account_deletions())
+            self.assertEqual(self.client.get('/profile',headers=a,params={'device_id':bob}).status_code,410)
+            self.assertEqual(self.request('GET','/profile',headers=b,params={'device_id':alice})['name'],'Bob')
+            with db._connection() as conn:
+                self.assertIsNone(conn.execute('SELECT id FROM users WHERE device_id = ?',('supabase:'+alice,)).fetchone())
+
+
+    def test_new_matching_opportunity_notifications_baseline_and_preferences(self):
+        self.request('PUT','/profile',json={'device_id':'alice','skills':['Python'],'career_stage':'Student','preferences':{'preferred_roles':['Software Engineering'],'preferred_locations':['Bengaluru']}})
+        self.request('GET','/recommendations',params={'device_id':'alice'})
+        self.assertEqual(self.request('GET','/notifications/opportunities',params={'device_id':'alice'}),[])
+        job=main.cache.jobs[0].model_copy(update={'id':'new-posting'})
+        main.cache.jobs.append(job);main.cache.jobs_by_id[job.id]=job
+        self.request('GET','/recommendations',params={'device_id':'alice'})
+        notices=self.request('GET','/notifications/opportunities',params={'device_id':'alice'})
+        self.assertEqual(len(notices),1);self.assertEqual(notices[0]['job']['id'],'new-posting')
+        self.assertEqual(self.request('GET','/notifications/opportunities',params={'device_id':'bob'}),[])
+        self.request('GET','/recommendations',params={'device_id':'alice'})
+        self.assertEqual(len(self.request('GET','/notifications/opportunities',params={'device_id':'alice'})),1)
+        self.request('PUT','/community/notifications/read',json={'device_id':'alice','ids':['new-posting']})
+        self.assertTrue(self.request('GET','/notifications/opportunities',params={'device_id':'alice'})[0]['is_read'])
+        self.request('PUT','/profile',json={'device_id':'alice','preferences':{'alerts_enabled':False,'preferred_roles':['Software Engineering']}})
+        second=job.model_copy(update={'id':'muted-posting'});main.cache.jobs.append(second);main.cache.jobs_by_id[second.id]=second
+        self.request('GET','/recommendations',params={'device_id':'alice'})
+        self.assertEqual(len(self.request('GET','/notifications/opportunities',params={'device_id':'alice'})),1)
+
+    def test_push_delivery_registration_isolation_and_no_private_text(self):
+        import httpx
+        from app import push
+        token='a'*64
+        settings={'APNS_ENABLED':'1','APNS_ENVIRONMENT':'sandbox','APNS_TEAM_ID':'TEAM123456','APNS_KEY_ID':'KEY1234567','APNS_PRIVATE_KEY':'fixture-only','APNS_TOPIC':'com.alineapp3.career'}
+        with patch.dict(os.environ,settings):
+            self.request('PUT','/push/devices',json={'device_id':'alice','token':token,'environment':'sandbox'})
+            post=self.request('POST','/community/discussions',json={'device_id':'alice','category':'General Discussion','title':'Fixture','body':'Private discussion fixture'})
+            self.request('POST','/community/discussions/'+post['id']+'/comments',json={'device_id':'bob','body':'Private reply text must not reach lock screen'})
+            calls=[]
+            def handler(request):
+                calls.append(request)
+                self.assertEqual(request.headers['apns-topic'],settings['APNS_TOPIC'])
+                self.assertEqual(request.headers['authorization'],'bearer provider-fixture')
+                self.assertEqual(request.headers['apns-push-type'],'alert')
+                self.assertNotIn('Private reply',request.content.decode())
+                self.assertEqual(json.loads(request.content)['account_id'],'alice')
+                return httpx.Response(200)
+            real_client=httpx.Client
+            def factory(**kwargs): return real_client(transport=httpx.MockTransport(handler),**kwargs)
+            with patch.object(push.httpx,'Client',factory),patch.object(push,'provider_token',return_value='provider-fixture'):
+                push.deliver_pending();push.deliver_pending()
+            self.assertEqual(len(calls),1)
+            # A device logging into another account moves ownership and clears old receipts.
+            self.request('PUT','/push/devices',json={'device_id':'bob','token':token,'environment':'sandbox'})
+            self.request('DELETE','/push/devices',json={'device_id':'alice','token':token,'environment':'sandbox'})
+            self.assertEqual(db.push_devices()[0]['user_id'],db.get_or_create_user('bob')['id'])
+            self.assertEqual(db.push_delivery_state(token,'sandbox'),{})
+            self.request('DELETE','/profile',params={'device_id':'bob'})
+            self.assertEqual(db.push_devices(),[])
+        with patch.dict(os.environ,{'APNS_ENABLED':'0'}):
+            self.assertFalse(self.request('GET','/push/configuration')['configured'])
+            self.assertEqual(self.client.put('/push/devices',json={'device_id':'alice','token':token,'environment':'sandbox'}).status_code,503)
+
+
 if __name__ == '__main__':
     unittest.main()

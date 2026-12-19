@@ -15,12 +15,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.auth import AccountAuthMiddleware
+from app.push import router as push_router, configured as push_configured, run_push_delivery
 from app.database import is_postgres
 from starlette.concurrency import run_in_threadpool
 from app.adapters import amazon, ashby, greenhouse, lever, smartrecruiters, workable, workday, workday_sitemap
 from app.community import router as community_router
 from app.community_db import (
-    get_or_create_user, list_job_dismissals, list_job_marks, list_job_marks_raw, set_job_dismissed, set_job_mark,
+    get_or_create_user, record_matching_opportunities, list_opportunity_notifications, list_resumes, list_job_dismissals, list_job_marks, list_job_marks_raw, set_job_dismissed, set_job_mark,
 )
 from app.recommend import UserFeatures, recommend
 from app.community_db import init_db as init_community_db
@@ -57,6 +58,7 @@ app.include_router(feedback_router)
 app.include_router(files_router)
 app.include_router(interview_router)
 app.include_router(resumes_router)
+app.include_router(push_router)
 
 ADAPTERS = {
     "greenhouse": greenhouse.scrape,
@@ -254,6 +256,23 @@ async def on_startup():
     if seeded:
         logger.info("Seeded %d DEMO interview questions (set SEED_DEMO_QUESTIONS=0 to stop)", seeded)
     asyncio.create_task(refresh_cache())
+    if os.environ.get("RENDER"):
+        app.state.feed_task = asyncio.create_task(run_feed_scheduler())
+    if push_configured():
+        app.state.push_task = asyncio.create_task(run_push_delivery())
+    if os.environ.get("SUPABASE_SECRET_KEY"):
+        from app.account_deletion import retry_pending_deletions
+        app.state.deletion_task = asyncio.create_task(retry_pending_deletions())
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    for name in ("deletion_task", "feed_task", "push_task"):
+        task = getattr(app.state, name, None)
+        if task:
+            task.cancel()
+            try: await task
+            except asyncio.CancelledError: pass
 
 
 @app.get("/")
@@ -417,7 +436,21 @@ class RecommendationsResponse(BaseModel):
 
 
 def _user_features(device_id: str) -> UserFeatures:
-    user = get_or_create_user(device_id)
+    user = dict(get_or_create_user(device_id))
+    # A selected master resume supplies source-backed skills even if profile sections
+    # were not manually filled. Explicit career/role/location preferences still apply.
+    for stored in list_resumes(user["id"]):
+        data = json.loads(stored["data"])
+        if not data.get("is_default") or not data.get("analysis_version"):
+            continue
+        skills = json.loads(user["skills"]) if user["skills"] else []
+        for skill in data.get("skills", []):
+            if isinstance(skill, str) and skill.lower() not in {s.lower() for s in skills}: skills.append(skill)
+        user["skills"] = json.dumps(skills)
+        if not user["experience"]:
+            user["experience"] = json.dumps([{**entry, "date_range": entry.get("period", "")} for entry in data.get("experiences", [])])
+        if not user["projects"]: user["projects"] = json.dumps(data.get("projects", []))
+        break
     dismissed = []
     for row in list_job_dismissals(user["id"]):
         snapshot = Job(**json.loads(row["job_json"])) if row["job_json"] else None
@@ -440,8 +473,11 @@ async def get_recommendations(device_id: str) -> RecommendationsResponse:
             raise HTTPException(503, "Job feed is temporarily unavailable", headers={"Retry-After": "30"})
     def calculate():
         user = _user_features(device_id)
+        values = recommend(cache.jobs, user)
+        if cache.last_refreshed > 0:
+            record_matching_opportunities(user.user_id, values, cache.jobs_by_id, user.alerts_enabled)
         return RecommendationsResponse(
-            results=[Recommendation(**r) for r in recommend(cache.jobs, user)],
+            results=[Recommendation(**r) for r in values],
             dismissed_job_ids=sorted(user.dismissed_ids),
         )
     return await run_in_threadpool(calculate)
@@ -468,3 +504,30 @@ def _count_by_platform(companies: list[dict]) -> dict:
         counts[c["platform"]] = counts.get(c["platform"], 0) + 1
     return counts
 
+
+
+@app.get("/notifications/opportunities")
+def opportunity_notifications(device_id: str) -> list[dict]:
+    user = get_or_create_user(device_id)
+    return list_opportunity_notifications(user["id"])
+
+
+def sync_opportunity_alerts():
+    from app.community_db import alert_candidate_users
+    for row in alert_candidate_users():
+        try:
+            user = _user_features(row["device_id"])
+            record_matching_opportunities(user.user_id, recommend(cache.jobs, user), cache.jobs_by_id, user.alerts_enabled)
+        except Exception:
+            pass  # Deleted accounts are never recreated; failures retry next snapshot.
+
+
+async def run_feed_scheduler():
+    version = 0
+    while True:
+        await asyncio.sleep(60)
+        if cache.is_stale() and not cache.refreshing:
+            await refresh_cache()
+        if cache.last_refreshed > version:
+            await run_in_threadpool(sync_opportunity_alerts)
+            version = cache.last_refreshed

@@ -14,7 +14,7 @@ from app.database import is_postgres
 
 TABLES = ["users", "discussions", "comments", "likes", "saved_posts", "followed_companies",
           "feedback", "comment_likes", "interview_questions", "question_upvotes", "question_saves",
-          "question_ai_solutions", "resumes", "resume_files", "job_marks", "files", "job_dismissals"]
+          "question_ai_solutions", "resumes", "resume_files", "job_marks", "files", "job_dismissals", "notification_reads", "account_deletions", "opportunity_alert_state", "opportunity_notifications", "push_devices", "push_deliveries"]
 
 
 def migrate(source_path):

@@ -81,6 +81,11 @@ class AccountAuthMiddleware:
             return await JSONResponse({"detail": "Your session is invalid or expired"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
         except (httpx.HTTPError, AuthUnavailable):
             return await JSONResponse({"detail": "Authentication service is temporarily unavailable"}, status_code=503)(scope, receive, send)
+        if not (method == "DELETE" and path == "/profile"):
+            from app.community_db import account_deletion_requested
+            from starlette.concurrency import run_in_threadpool
+            if await run_in_threadpool(account_deletion_requested, subject):
+                return await JSONResponse({"detail": "Account deletion is in progress"}, status_code=410)(scope, receive, send)
         context = account_subject.set(subject)
         scope.setdefault("state", {})["auth_subject"] = subject
         async def private_send(message):

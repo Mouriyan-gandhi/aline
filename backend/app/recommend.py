@@ -177,7 +177,9 @@ class UserFeatures:
             except (ValueError, TypeError, IndexError, KeyError):
                 return default
 
+        self.user_id = user_row["id"]
         prefs = load("preferences", {}) or {}
+        self.alerts_enabled = prefs.get("alerts_enabled", True)
         experience = load("experience", [])
         projects = load("projects", [])
         achievements = load("achievements", [])
@@ -346,3 +348,4 @@ def recommend(jobs: list[Job], user: UserFeatures) -> list[dict]:
     results = [score_job(job, user) for job in jobs if job.id not in user.dismissed_ids]
     results.sort(key=lambda r: (r["eligible"], r["score"]), reverse=True)
     return results
+

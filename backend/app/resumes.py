@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from app.community_db import delete_resume, get_or_create_user, list_resumes, upsert_resume, import_resume, get_resume_file
+from app.community_db import delete_resume, get_or_create_user, list_resumes, upsert_resume, import_resume, get_resume_file, set_master_resume
 
 router = APIRouter(prefix="/resumes", tags=["resumes"])
 
@@ -116,3 +116,14 @@ def download_source(resume_id: str, device_id: str) -> Response:
         "Content-Disposition": "inline; filename*=UTF-8''" + quote(row["filename"], safe=""),
         "Cache-Control": "no-store",
     })
+
+
+class SelectResumeRequest(BaseModel):
+    device_id: str = Field(min_length=1)
+
+
+@router.put("/{resume_id}/default")
+def select_master(resume_id: str, request: SelectResumeRequest) -> dict:
+    user = get_or_create_user(request.device_id)
+    if not set_master_resume(user["id"], resume_id): raise HTTPException(404, "Resume not found")
+    return {"selected": True}

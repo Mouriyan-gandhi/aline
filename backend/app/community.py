@@ -17,7 +17,7 @@ from app.community_db import (
     company_stats,
     delete_comment,
     increment_share,
-    list_notifications,
+    list_notifications, read_notification_ids, mark_notifications_read,
     toggle_comment_like,
     create_discussion,
     get_discussion,
@@ -39,7 +39,7 @@ from app.community_schemas import (
     FollowedResponse,
     IdentityRequest,
     LikeResponse,
-    NotificationItem,
+    NotificationItem, NotificationReadRequest,
     SavedResponse,
     ShareResponse,
     UserIdentity,
@@ -204,7 +204,8 @@ def get_companies(device_id: Optional[str] = None) -> list[CompanyCommunity]:
 @router.get("/notifications", response_model=list[NotificationItem])
 def get_notifications(device_id: str) -> list[NotificationItem]:
     user = get_or_create_user(device_id)
-    return [NotificationItem(**row) for row in list_notifications(user["id"])]
+    read = read_notification_ids(user["id"])
+    return [NotificationItem(**row, is_read=row["id"] in read) for row in list_notifications(user["id"])]
 
 
 @router.post("/discussions/{discussion_id}/like", response_model=LikeResponse)
@@ -239,3 +240,11 @@ def follow_company(company: str, device_id: str) -> FollowedResponse:
     following = toggle_followed_company(device_id, company)
     return FollowedResponse(following=following)
 
+
+
+@router.put("/notifications/read")
+def read_notifications(request: NotificationReadRequest) -> dict:
+    if any(not value or len(value) > 200 for value in request.ids): raise HTTPException(400, "Invalid notification identifier")
+    user = get_or_create_user(request.device_id)
+    mark_notifications_read(user["id"], request.ids)
+    return {"read": True}
