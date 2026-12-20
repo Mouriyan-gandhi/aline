@@ -8,10 +8,11 @@
 - Workspace: My Workspace, confirmed by the user.
 - Compute: free; region: Singapore; one Docker web service, rootDir backend.
 - Source: https://github.com/Harshit-OO7/Aline-Backend/tree/codex/supabase-render-20261219
-- Current commit: 8bf59cf69c60b6e749599cde17f389818fbf805f
-- Free-compute fix deployment: dep-dcj3ahmq1p3s73f4umfg, live.
-- Initial deployment: dep-dcj35vbtqb8s73b596tg, live.
-- Persistence redeployment: dep-dcj37meq1p3s73f4mtvg, live.
+- Current live backend commit: 2f00e6dbb0f46f9e0b85daf5496b77f826d51c48
+- Current live deployment: dep-dcjc12jtqb8s73c03b60
+- Earlier free-compute fix: dep-dcj3ahmq1p3s73f4umfg, replaced by the current deployment.
+- Initial deployment: dep-dcj35vbtqb8s73b596tg, historical.
+- Persistence redeployment: dep-dcj37meq1p3s73f4mtvg, historical.
 - Auto-deploy is off; future branch pushes require an explicit deploy.
 - Existing opensync-api was left untouched. Main branch was not changed.
 
@@ -107,4 +108,8 @@ Live acceptance passed with two disposable Supabase accounts: original HK_AMAZ P
 
 A concurrent job-feed request and eight health checks passed; slowest health response was 1.93 seconds. Local validation: 20 backend tests and six isolated PostgreSQL checks passed. Eight Swift smoke suites, native service/model/viewmodel typechecking and three actual print-template fixture checks passed. The user confirmed the newest full Xcode build succeeds and launches.
 
-Actual on-device AI generation and Vision OCR remain device acceptance checks; command-line service execution failed here. Google/Apple provider login, recovery email delivery and real APNs delivery remain externally unconfigured. Follow Remaining-service-setup.md.
+Actual on-device AI generation and Vision OCR remain device acceptance checks; command-line service execution failed here. Google sign-in is now configured and user-confirmed on the iPhone, including Home Screen launches. Apple provider setup, recovery email delivery and real APNs delivery still need their separate setup. Follow Remaining-service-setup.md.
+
+## Latest publication check
+
+The current integration branch includes original company logos, certificate extraction, onboarding/returning-login preparation, the >=80% green match badge, and the bundled backend-address fix. All non-documentation backend files match the live 2f00e6d deployment, so these frontend updates require no Render redeployment or database migration. The live service remains Free and health returned HTTP 200 with PostgreSQL storage. Auto-deploy remains off. GitHub publication does not install a new iPhone binary; use Command-R in Xcode. Mouryan's main still needs a follow-up merge of the frontend commits made after PR #1.
