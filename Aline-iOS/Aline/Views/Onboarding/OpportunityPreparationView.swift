@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Onboarding-only waiting screen. The animation never determines completion.
+/// Initial authenticated opportunity loading. The animation never determines completion.
 struct OpportunityPreparationView: View {
     let state: OpportunityPreparation
     let retry: () -> Void

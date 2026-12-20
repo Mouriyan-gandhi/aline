@@ -39,7 +39,7 @@ public struct MainAppView: View {
         backendIsRefreshing = true
         let refreshGeneration = BackendSession.shared.generation
         defer { if refreshGeneration == BackendSession.shared.generation { backendIsRefreshing = false } }
-        let attempt = navViewModel.isPreparingOnboardingOpportunities ? opportunityPreparation.begin() : nil
+        let attempt = navViewModel.isPreparingOpportunities ? opportunityPreparation.begin() : nil
         let profileLoaded = await profileViewModel.loadBackend()
         guard refreshGeneration == BackendSession.shared.generation, !Task.isCancelled,
               navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding else { return }
@@ -165,7 +165,7 @@ public struct MainAppView: View {
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .zIndex(5)
                 }
-            } else if navViewModel.isPreparingOnboardingOpportunities {
+            } else if navViewModel.isPreparingOpportunities {
                 OpportunityPreparationView(state: opportunityPreparation) {
                     Task { await refreshBackend() }
                 }

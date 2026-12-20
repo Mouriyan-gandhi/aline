@@ -31,3 +31,5 @@ Onboarding loading update: the approved merging-card screen gates the first dash
 Match badge colors: 80–100% uses the existing green foreground/background; 60–79% uses yellow; below 60% uses red. The actual model was checked at 59, 60, 79, 80, 85, 86 and 100.
 
 Standalone iPhone connection fix: explicitly embed ALINE_API_BASE_URL in Debug and Release Info.plists. Xcode-processed metadata and the actual APIClient verify hosted requests without scheme environment variables; explicit local development still works. See Connection-fix.md.
+
+Returning sign-ins now reuse the approved preparation screen while the initial job feed is loading. This includes Google sign-in and restoration on fresh app launches; tab changes and ordinary foreground refreshes do not repeat the loader.

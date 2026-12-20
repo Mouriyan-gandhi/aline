@@ -39,7 +39,7 @@ public final class AppNavigationViewModel: ObservableObject {
     private let usesPreviewOverrides: Bool
     @Published public var currentTab: AppTab = .discover
     @Published public var isAuthenticated: Bool
-    @Published var isPreparingOnboardingOpportunities = false
+    @Published var isPreparingOpportunities = false
     @Published public var hasCompletedOnboarding: Bool
     /// Counts sign-ins, new accounts and finished onboarding; the app plays a success haptic on each
     @Published public private(set) var successFeedback: Int = 0
@@ -183,7 +183,12 @@ public final class AppNavigationViewModel: ObservableObject {
             defaults.set(preferences.isOpenToAnyLocation, forKey: PreferredLocations.anyKey)
         }
         hasCompletedOnboarding = dto.onboardingCompleted == true
-        isPreparingOnboardingOpportunities = hasCompletedOnboarding && defaults.string(forKey: "pendingOpportunityPreparationAccount") == session.user.id
+        // Every authenticated entry starts with fresh view models. Keep Discover hidden
+        // until its job array is ready, including returning sign-ins and app restoration.
+        isPreparingOpportunities = hasCompletedOnboarding
+        if isPreparingOpportunities {
+            defaults.set(session.user.id, forKey: "pendingOpportunityPreparationAccount")
+        }
         defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding")
         defaults.set(true, forKey: "isAuthenticated")
         currentTab = .discover
@@ -207,14 +212,14 @@ public final class AppNavigationViewModel: ObservableObject {
         if let account = AuthSessionStorage.shared.read()?.user.id {
             UserDefaults.standard.set(account, forKey: "pendingOpportunityPreparationAccount")
         }
-        self.isPreparingOnboardingOpportunities = true
+        self.isPreparingOpportunities = true
         self.hasCompletedOnboarding = true
         UserDefaults.standard.set(true, forKey: "hasCompletedOnboarding")
         successFeedback += 1
     }
 
     func finishOpportunityPreparation() {
-        isPreparingOnboardingOpportunities = false
+        isPreparingOpportunities = false
         if UserDefaults.standard.string(forKey: "pendingOpportunityPreparationAccount") == AuthSessionStorage.shared.read()?.user.id {
             UserDefaults.standard.removeObject(forKey: "pendingOpportunityPreparationAccount")
         }
@@ -231,7 +236,7 @@ public final class AppNavigationViewModel: ObservableObject {
         clearPrivateCache()
         NotificationCenter.default.post(name: .backendSessionDidReset, object: nil)
         self.isAuthenticated = false
-        self.isPreparingOnboardingOpportunities = false
+        self.isPreparingOpportunities = false
         self.hasCompletedOnboarding = false
         if let oldToken { Task { await SupabaseAuth.shared.revoke(oldToken) } }
     }
@@ -261,7 +266,7 @@ public final class AppNavigationViewModel: ObservableObject {
                 DeviceIdentity.reset()
                 BackendSession.shared.invalidate()
                 NotificationCenter.default.post(name: .backendSessionDidReset, object: nil)
-                self.isPreparingOnboardingOpportunities = false
+                self.isPreparingOpportunities = false
                 self.hasCompletedOnboarding = false
                 self.isAuthenticated = false
             }
