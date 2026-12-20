@@ -64,7 +64,7 @@ The runner uses a disposable local fixture server. Validation before this public
 
 ## Review and deployment
 
-Draft PR: https://github.com/Mouriyan-gandhi/aline/pull/1 . It targets Mouryan's main from Harshit's integration branch; pushing this branch updates that PR. Main remains unchanged until review/merge.
+PR #1 (https://github.com/Mouriyan-gandhi/aline/pull/1) was merged on December 20. The onboarding-loading update is a later commit on Harshit's integration branch and needs its own follow-up PR; it is not included in the already merged PR. This publication does not change Mouryan's main.
 
 The hosted backend currently runs commit 2f00e6d from this integration branch. Automatic deployment is disabled. This frontend/docs publication does not deploy a new backend or switch the service repository/branch. No paid resources were enabled.
 
