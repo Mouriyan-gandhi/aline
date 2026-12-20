@@ -337,12 +337,6 @@ public struct CompanyLogoBadge: View {
         self.isSquircle = isSquircle
     }
 
-    private var fallbackColor: Color {
-        let palette = [AlineTheme.cardSkyBlue, AlineTheme.cardMint, AlineTheme.cardLavender,
-                       AlineTheme.cardPeach, AlineTheme.cardYellow, AlineTheme.cardCoral]
-        return palette[CompanyIdentity.paletteIndex(for: companyName)]
-    }
-
     private var shape: AnyShape {
         isSquircle ? AnyShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)) : AnyShape(Circle())
     }
@@ -355,19 +349,10 @@ public struct CompanyLogoBadge: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(width: size, height: size)
             } else {
-                shape.fill(fallbackColor)
-                if let initials = CompanyIdentity.monogram(for: companyName) {
-                    Text(initials)
-                        .font(.system(size: size * (initials.count > 2 ? 0.30 : 0.38), weight: .bold, design: .rounded))
-                        .foregroundColor(AlineTheme.inkPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .padding(size * 0.1)
-                } else {
-                    Image(systemName: "building.2.fill")
-                        .font(.system(size: size * 0.42, weight: .semibold))
-                        .foregroundColor(AlineTheme.inkPrimary)
-                }
+                shape.fill(Color.white)
+                Image(systemName: "building.2.fill")
+                    .font(.system(size: size * 0.42, weight: .semibold))
+                    .foregroundColor(AlineTheme.inkPrimary)
             }
         }
         .frame(width: size, height: size)

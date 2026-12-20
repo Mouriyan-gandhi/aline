@@ -1,0 +1,12 @@
+{
+  "repo": "gilbarbara/logos",
+  "sha": "875d71c5a8e4aa90a33f8b3ea15b8945de9cc183",
+  "branch": "main",
+  "license": {
+    "key": "cc0-1.0",
+    "name": "Creative Commons Zero v1.0 Universal",
+    "spdx_id": "CC0-1.0",
+    "url": "https://api.github.com/licenses/cc0-1.0",
+    "node_id": "MDc6TGljZW5zZTY="
+  }
+}
