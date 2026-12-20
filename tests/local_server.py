@@ -87,5 +87,25 @@ async def auth_scenario(request: Request):
     fixture_state.update(await request.json())
     return {}
 
+# Isolated loading-gate scenarios. This fixture is never part of deployed app code.
+from fastapi.responses import JSONResponse
+preparation_fixture = {'delay': 0.0, 'fail': False, 'empty': False}
+
+@main.app.post('/__test_preparation')
+async def preparation_scenario(request: Request):
+    preparation_fixture.update(await request.json())
+    return {}
+
+@main.app.middleware('http')
+async def preparation_requests(request: Request, call_next):
+    path = request.url.path
+    if path == '/recommendations':
+        await asyncio.sleep(float(preparation_fixture['delay']))
+        if preparation_fixture['fail']:
+            return JSONResponse({'detail': 'Synthetic recommendation failure'}, status_code=503)
+    if path == '/jobs' and preparation_fixture['empty']:
+        return JSONResponse([])
+    return await call_next(request)
+
 if __name__ == '__main__':
     uvicorn.run(main.app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning')

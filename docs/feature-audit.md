@@ -25,3 +25,5 @@ Certificate autofill update: local PDF/image extraction now fills supported titl
 
 
 Company identity update: original logos cover 420/422 registry companies; Silicon Labs (permission hold), Falcon (identity hold) and unknown names use a neutral building symbol. Generated monograms are removed. Card layout is preserved. Source audit and validation limits: see Company-badges.md.
+
+Onboarding loading update: the approved merging-card screen gates the first dashboard on committed jobs, marks and recommendation scores. Progress reaches 100% only on current-account success; failures retry below 100%. Existing dashboard styling is unchanged. See Onboarding-loading.md for validation and device checks.

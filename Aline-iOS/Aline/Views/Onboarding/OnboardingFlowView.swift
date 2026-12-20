@@ -275,6 +275,9 @@ public struct OnboardingFlowView: View {
             .ignoresSafeArea(.keyboard)
         }
         .disabled(isSubmitting || isHandlingResume)
+        .overlay {
+            if isSubmitting { OpportunityPreparationView(state: OpportunityPreparation(), retry: {}) }
+        }
         .fileImporter(isPresented: $showFileImporter,
                       allowedContentTypes: [.pdf, UTType(filenameExtension: "docx") ?? .data],
                       allowsMultipleSelection: false, onCompletion: importOnboardingResume)

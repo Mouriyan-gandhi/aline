@@ -73,3 +73,5 @@ The focused certificate suite passed with an actual synthetic text PDF. Real ima
 
 
 Original company logos now cover 420 of 422 registry companies; Silicon Labs (written permission needed), Falcon (identity unverified), and unknown names use a neutral building symbol. Generated monograms are removed. The update is local/offline and preserves card layout. See [badge implementation and validation](docs/Company-badges.md).
+
+Onboarding now displays the approved merging-card loading screen and opens Discover only after the real opportunity array commits. The progress bar reaches 100% on success, with failure/retry and Reduce Motion support. See [onboarding preparation](docs/Onboarding-loading.md). Existing dashboard design is preserved; this newest complete app still needs a normal Xcode build/device check.

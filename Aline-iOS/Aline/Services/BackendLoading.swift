@@ -1,12 +1,22 @@
 import SwiftUI
 
 extension DiscoverViewModel {
-    func loadBackend(profile: UserProfile, preferences: CareerPreferences, achievements: [AchievementItem]) async {
+    @discardableResult
+    func loadBackend(profile: UserProfile, preferences: CareerPreferences, achievements: [AchievementItem],
+                     onProgress: @escaping (OpportunityPreparation.Milestone) -> Void = { _ in },
+                     onJobsReceived: @escaping ([OpportunityPreparation.Card]) -> Void = { _ in }) async -> Bool {
+        var committed = false
         await BackendSession.shared.read("Load jobs") {
             async let jobsRequest = AlineAPI.jobs()
             async let marksRequest = AlineAPI.jobMarks()
             async let scoresRequest = AlineAPI.recommendations()
-            let (jobs, marks, response) = try await (jobsRequest, marksRequest, scoresRequest)
+            let jobs = try await jobsRequest
+            onJobsReceived(jobs.map { .init(id: $0.id, company: $0.company, title: $0.title) })
+            onProgress(.jobs)
+            let marks = try await marksRequest
+            onProgress(.marks)
+            let response = try await scoresRequest
+            onProgress(.recommendations)
             var byID = Dictionary(jobs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             for mark in marks { if let job = mark.job, byID[job.id] == nil { byID[job.id] = job } }
             let marksByID = Dictionary(marks.map { ($0.jobId, $0) }, uniquingKeysWith: { a, _ in a })
@@ -24,13 +34,16 @@ extension DiscoverViewModel {
                 values.append(Opportunity(job: job, match: score, isLiked: mark?.liked ?? false, isApplied: mark?.applied ?? false, appliedAt: mark?.appliedAt))
             }
             values.sort { a, b in a.matchScore == b.matchScore ? a.id < b.id : a.matchScore > b.matchScore }
-            return { self.opportunities = values }
+            return { self.opportunities = values; committed = true }
         }
+        return committed
     }
 }
 
 extension ProfileViewModel {
-    func loadBackend() async {
+    @discardableResult
+    func loadBackend() async -> Bool {
+        var committed = false
         await BackendSession.shared.read("Load profile") {
             let dto = try await AlineAPI.profile()
             let profile = UserProfile(dto: dto, fallbackName: UserDefaults.standard.string(forKey: "userFullName") ?? "")
@@ -39,8 +52,10 @@ extension ProfileViewModel {
                 self.achievements = dto.achievements.map(AchievementItem.init(dto:))
                 if let preferences = dto.preferences { self.preferences = CareerPreferences(dto: preferences) }
                 NotificationCenter.default.post(name: .userProfileDidUpdate, object: profile)
+                committed = true
             }
         }
+        return committed
     }
 
     func saveBackendProfile(_ profile: UserProfile) {
