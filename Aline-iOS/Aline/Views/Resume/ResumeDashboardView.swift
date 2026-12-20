@@ -1,10 +1,50 @@
 import SwiftUI
+import UniformTypeIdentifiers
+import QuickLook
 
 // MARK: - Resume Main Screen (Clean Document Grid Tiles & Full Interactive AI Workflow)
 public struct ResumeDashboardView: View {
     @ObservedObject public var viewModel: ResumeViewModel
     @State private var showingUploadModal: Bool = false
     @State private var showingAddOptions: Bool = false
+    @State private var sourcePreviewURL: URL?
+    @State private var sourcePreviewError: String?
+    @State private var loadingSource = false
+
+    private func openResume(_ resume: ResumeDocument, preview: Bool = false) {
+        guard resume.sourceContentType != nil && ((preview && resume.optimizationCount == 0) || resume.analysisVersion == nil) else {
+            if preview { viewModel.previewResume(resume) }
+            else { viewModel.selectResumeForEditing(resume) }
+            return
+        }
+        guard !loadingSource else { return }
+        loadingSource = true
+        let generation = BackendSession.shared.generation
+        let identity = DeviceIdentity.deviceID
+        Task {
+            defer { loadingSource = false }
+            do {
+                let url = try await DeviceIdentity.identityContext.withValue(identity) { try await ResumeSource.download(resume) }
+                guard generation == BackendSession.shared.generation else { ResumeSource.removePreview(url); return }
+                if preview { sourcePreviewURL = url }
+                else {
+                    defer { ResumeSource.removePreview(url) }
+                    let file = try await Task.detached(priority: .userInitiated) { try ResumeSource.prepare(url) }.value
+                    let parsed = ResumeAnalysis.apply(text: file.text, to: resume)
+                    let saved = await BackendSession.shared.write("Analyse resume") {
+                        try await AlineAPI.saveResume(parsed)
+                        return {
+                            if let index = viewModel.resumes.firstIndex(where: { $0.id == parsed.id }) { viewModel.resumes[index] = parsed }
+                            viewModel.selectResumeForEditing(parsed)
+                        }
+                    }.value
+                    if !saved { sourcePreviewError = BackendSession.shared.failures["Analyse resume"] }
+                }
+            } catch {
+                if generation == BackendSession.shared.generation { sourcePreviewError = "The original file couldn’t be loaded. Check that the backend is running and try again." }
+            }
+        }
+    }
 
     // 2-column grid for document tiles
     private let columns = [
@@ -24,16 +64,12 @@ public struct ResumeDashboardView: View {
     }
 
     private func setMasterResume(_ resume: ResumeDocument) {
-        withAnimation(AlineTheme.fastSpring) {
-            viewModel.setMaster(resume)
-        }
+        viewModel.setBackendMaster(resume.id)
     }
 
     private func deleteResume(_ resume: ResumeDocument) {
-        guard !resume.isDefault else { return } // master resume cannot be deleted
-        withAnimation(AlineTheme.fastSpring) {
-            viewModel.deleteResume(resume)
-        }
+        guard !resume.isDefault else { return }
+        viewModel.removeBackendResume(resume.id)
     }
 
     public var body: some View {
@@ -123,18 +159,7 @@ public struct ResumeDashboardView: View {
                         .padding(.top, 4)
 
                         // 2. Document Tiles Grid (Master is always shown first; exact screenshot format)
-                        if orderedResumes.isEmpty && viewModel.searchQuery.isEmpty && (viewModel.isLoadingResumes || viewModel.isImportingResume) {
-                            VStack(spacing: 12) {
-                                ProgressView()
-                                    .controlSize(.large)
-                                    .tint(AlineTheme.inkMuted)
-                                Text(viewModel.isImportingResume ? "Reading your resume…" : "Loading your resumes…")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(AlineTheme.inkSecondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 80)
-                        } else if orderedResumes.isEmpty {
+                        if orderedResumes.isEmpty {
                             if !viewModel.searchQuery.isEmpty {
                                 // Search Empty State
                                 VStack(spacing: 12) {
@@ -204,7 +229,7 @@ public struct ResumeDashboardView: View {
                                     ResumeDocumentTile(
                                         resume: resume,
                                         onTap: {
-                                            viewModel.selectResumeForEditing(resume)
+                                            openResume(resume)
                                         },
                                         onSetMaster: {
                                             setMasterResume(resume)
@@ -213,7 +238,7 @@ public struct ResumeDashboardView: View {
                                             deleteResume(resume)
                                         },
                                         onPreview: {
-                                            viewModel.previewResume(resume)
+                                            openResume(resume, preview: true)
                                         }
                                     )
                                 }
@@ -227,6 +252,18 @@ public struct ResumeDashboardView: View {
                 }
 .scrollDismissesKeyboard(.interactively)
             }
+            .quickLookPreview($sourcePreviewURL)
+            .onChange(of: sourcePreviewURL) { oldURL, newURL in
+                if let oldURL, oldURL != newURL { ResumeSource.removePreview(oldURL) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .backendSessionDidReset)) { _ in
+                if let url = sourcePreviewURL { ResumeSource.removePreview(url) }
+                sourcePreviewURL = nil
+                sourcePreviewError = nil
+            }
+            .alert("Couldn’t Open Resume", isPresented: Binding(get: { sourcePreviewError != nil }, set: { if !$0 { sourcePreviewError = nil } })) {
+                Button("OK", role: .cancel) { sourcePreviewError = nil }
+            } message: { Text(sourcePreviewError ?? "") }
             // Add Resume Options Sheet (Pops up when tapping + button)
             .sheet(isPresented: $showingAddOptions) {
                 AddResumeOptionsSheet(
@@ -238,11 +275,10 @@ public struct ResumeDashboardView: View {
                     },
                     onBuildFromProfile: {
                         showingAddOptions = false
-                        withAnimation(AlineTheme.fastSpring) {
-                            viewModel.buildResumeFromProfile()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            viewModel.buildFromBackendProfile()
                         }
-                    },
-                    isProfileComplete: viewModel.isProfileCompleteForResume
+                    }
                 )
             }
             // Template Selection Sheet (Pops up when tapping a resume - full screen extending to top edge)
@@ -251,14 +287,6 @@ public struct ResumeDashboardView: View {
             }
             .sheet(isPresented: $showingUploadModal) {
                 ResumeUploadModalView(viewModel: viewModel)
-            }
-            .alert("Couldn't Read Resume", isPresented: Binding(
-                get: { viewModel.importErrorMessage != nil },
-                set: { if !$0 { viewModel.importErrorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(viewModel.importErrorMessage ?? "")
             }
             // Navigation to Separate Full Screen Editor (NOT a sheet)
             .navigationDestination(isPresented: $viewModel.shouldNavigateToEditor) {
@@ -611,12 +639,12 @@ public struct TemplateSelectionSheet: View {
 // MARK: - Template 1: Standard (ATS-Friendly Classic Serif / Jake Ryan Style)
 public struct StandardTemplateView: View {
     public let resume: ResumeDocument
-    @AppStorage("userFullName") private var userFullName: String = ""
-    @AppStorage("userEmail") private var userEmail: String = ""
-    @AppStorage("userPhone") private var userPhone: String = ""
-    @AppStorage("userLinkedIn") private var userLinkedIn: String = ""
-    @AppStorage("userGitHub") private var userGitHub: String = ""
-    @AppStorage("userLocation") private var userLocation: String = ""
+    private var userFullName: String { resume.displayContact.name }
+    private var userEmail: String { resume.displayContact.email }
+    private var userPhone: String { resume.displayContact.phone }
+    private var userLinkedIn: String { resume.displayContact.linkedin }
+    private var userGitHub: String { resume.displayContact.github }
+    private var userLocation: String { resume.displayContact.location }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -626,10 +654,10 @@ public struct StandardTemplateView: View {
                     .font(.system(size: 21, weight: .bold, design: .serif))
                     .foregroundColor(Color.black)
 
-                let linkedInDisplay = userLinkedIn.isEmpty ? "linkedin.com/in/\(userFullName.lowercased().replacingOccurrences(of: " ", with: "-"))" : userLinkedIn
-                let gitHubDisplay = userGitHub.isEmpty ? "github.com/\(userFullName.lowercased().components(separatedBy: " ").first ?? "user")-dev" : userGitHub
+                let linkedInDisplay = userLinkedIn
+                let gitHubDisplay = userGitHub
 
-                Text("\(userPhone)  |  \(userEmail)  |  \(linkedInDisplay)  |  \(gitHubDisplay)")
+                Text([userPhone, userEmail, linkedInDisplay, gitHubDisplay].filter { !$0.isEmpty }.joined(separator: "  |  "))
                     .font(.system(size: 8.5, weight: .regular, design: .serif))
                     .foregroundColor(Color.black.opacity(0.85))
             }
@@ -673,9 +701,6 @@ public struct StandardTemplateView: View {
                                 }
                             }
                         }
-                    } else {
-                        // No education on this resume: the section stays empty
-                        EmptyView()
                     }
                 }
             }
@@ -808,11 +833,8 @@ public struct StandardTemplateView: View {
                             }
                         }
                     } else {
-                        // No grouped skill rows: list the resume's skills as one line
-                        if !resume.skills.isEmpty {
-                            Text(resume.skills.joined(separator: ", "))
-                                .font(.system(size: 8.5, design: .serif))
-                        }
+                        Text(resume.skills.joined(separator: ", "))
+                            .font(.system(size: 8.5))
                     }
                 }
             }
@@ -840,11 +862,11 @@ public struct StandardTemplateView: View {
 // MARK: - Template 2: Professional (Two-Column Dark Slate Sidebar / Jason Reed Style)
 public struct ProfessionalTemplateView: View {
     public let resume: ResumeDocument
-    @AppStorage("userFullName") private var userFullName: String = ""
-    @AppStorage("userEmail") private var userEmail: String = ""
-    @AppStorage("userPhone") private var userPhone: String = ""
-    @AppStorage("userLinkedIn") private var userLinkedIn: String = ""
-    @AppStorage("userLocation") private var userLocation: String = ""
+    private var userFullName: String { resume.displayContact.name }
+    private var userEmail: String { resume.displayContact.email }
+    private var userPhone: String { resume.displayContact.phone }
+    private var userLinkedIn: String { resume.displayContact.linkedin }
+    private var userLocation: String { resume.displayContact.location }
 
     private let sidebarBg = Color(red: 0.12, green: 0.20, blue: 0.29)
     private let textBlue = Color(red: 0.11, green: 0.46, blue: 0.86)
@@ -863,8 +885,7 @@ public struct ProfessionalTemplateView: View {
                 .resumeSection(.header)
                 .padding(.top, 14)
 
-                // Section: KEY ACHIEVEMENTS (the resume's own achievements; hidden when it has none)
-                if !resume.achievements.isEmpty {
+                // Existing sidebar styling, populated only from this resume.
                 VStack(alignment: .leading, spacing: 7) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("KEY ACHIEVEMENTS")
@@ -873,29 +894,93 @@ public struct ProfessionalTemplateView: View {
                             .tracking(0.5)
                         Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
                     }
-
-                    ForEach(Array(resume.achievements.prefix(4).enumerated()), id: \.offset) { _, achievement in
-                        let parts = achievement.components(separatedBy: " — ")
+                    ForEach(Array(resume.achievements.enumerated()), id: \.offset) { index, value in
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(alignment: .top, spacing: 4) {
-                                Image(systemName: "trophy.fill")
-                                    .font(.system(size: 7.5))
-                                    .foregroundColor(.yellow)
-                                Text(parts[0])
+                            HStack(spacing: 4) {
+                                Image(systemName: ["trophy.fill", "bolt.fill", "chart.line.uptrend.xyaxis"][index % 3]).font(.system(size: 7.5)).foregroundColor(.yellow)
+                                Text(value)
                                     .font(.system(size: 8, weight: .bold))
                                     .foregroundColor(.white)
-                            }
-                            if parts.count > 1 {
-                                Text(parts.dropFirst().joined(separator: " — "))
-                                    .font(.system(size: 7.2))
-                                    .foregroundColor(Color.white.opacity(0.8))
-                                    .lineSpacing(1.2)
+
                             }
                         }
                     }
                 }
                 .resumeSection(.header)
+                // Existing sidebar styling, populated only from this resume.
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("CERTIFICATION")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .tracking(0.5)
+                        Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
+                    }
+                    ForEach(Array((resume.additionalFacts?.certifications ?? []).enumerated()), id: \.offset) { index, value in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+
+                                Text(value)
+                                    .font(.system(size: 7.8, weight: .bold))
+                                    .foregroundColor(.white)
+
+                            }
+                        }
+                    }
                 }
+                .resumeSection(.header)
+                // Existing sidebar styling, populated only from this resume.
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("PASSIONS")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .tracking(0.5)
+                        Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
+                    }
+                    ForEach(Array((resume.additionalFacts?.interests ?? []).enumerated()), id: \.offset) { index, value in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Image(systemName: ["cpu", "iphone"][index % 2]).font(.system(size: 7.5)).foregroundColor(.white)
+                                Text(value)
+                                    .font(.system(size: 7.8, weight: .bold))
+                                    .foregroundColor(.white)
+
+                            }
+                        }
+                    }
+                }
+                .resumeSection(.header)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("FAVORITE QUOTE").font(.system(size: 8.5, weight: .bold)).foregroundColor(.white).tracking(0.5)
+                    Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
+                    Text(resume.additionalFacts?.quote ?? "").font(.system(size: 7.2).italic()).foregroundColor(Color.white.opacity(0.9))
+                    Text(resume.additionalFacts?.quoteAuthor ?? "").font(.system(size: 6.8)).foregroundColor(Color.white.opacity(0.7))
+                }
+                .resumeSection(.header)
+                // Existing sidebar styling, populated only from this resume.
+                VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("LANGUAGES")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .tracking(0.5)
+                        Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
+                    }
+                    ForEach(Array((resume.additionalFacts?.languages ?? []).enumerated()), id: \.offset) { index, value in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+
+                                Text(value)
+                                    .font(.system(size: 7.2))
+                                    .foregroundColor(.white)
+                                Spacer()
+
+                            }
+                        }
+                    }
+                }
+                .resumeSection(.header)
 
                 Spacer()
             }
@@ -908,7 +993,7 @@ public struct ProfessionalTemplateView: View {
             VStack(alignment: .leading, spacing: 11) {
                 // Header Headline & Contact
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("AI/ML Intern | Full-Stack & Systems Software Engineer")
+                    Text(resume.experiences.first?.role ?? "")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundColor(textBlue)
 
@@ -924,7 +1009,7 @@ public struct ProfessionalTemplateView: View {
                         HStack(spacing: 2) {
                             Image(systemName: "link")
                                 .font(.system(size: 6.5))
-                            Text(userLinkedIn.isEmpty ? "linkedin.com/in/\(userFullName.lowercased().replacingOccurrences(of: " ", with: "-"))" : userLinkedIn)
+                            Text(userLinkedIn)
                                 .font(.system(size: 6.8))
                         }
                         Text("•")
@@ -1107,9 +1192,6 @@ public struct ProfessionalTemplateView: View {
                                 }
                             }
                         }
-                    } else {
-                        // No education on this resume: the section stays empty
-                        EmptyView()
                     }
                 }
                 .resumeSection(.education)
@@ -1123,12 +1205,12 @@ public struct ProfessionalTemplateView: View {
 // MARK: - Template 3: Modern (Contemporary Blue Accent / Photo Header Style)
 public struct ModernTemplateView: View {
     public let resume: ResumeDocument
-    @AppStorage("userFullName") private var userFullName: String = ""
-    @AppStorage("userEmail") private var userEmail: String = ""
-    @AppStorage("userPhone") private var userPhone: String = ""
-    @AppStorage("userLinkedIn") private var userLinkedIn: String = ""
-    @AppStorage("userGitHub") private var userGitHub: String = ""
-    @AppStorage("userLocation") private var userLocation: String = ""
+    private var userFullName: String { resume.displayContact.name }
+    private var userEmail: String { resume.displayContact.email }
+    private var userPhone: String { resume.displayContact.phone }
+    private var userLinkedIn: String { resume.displayContact.linkedin }
+    private var userGitHub: String { resume.displayContact.github }
+    private var userLocation: String { resume.displayContact.location }
 
     private let headerBlue = Color(red: 0.11, green: 0.44, blue: 0.72)
 
@@ -1149,8 +1231,8 @@ public struct ModernTemplateView: View {
                     .font(.system(size: 7.5, weight: .medium))
                     .foregroundColor(Color.black.opacity(0.75))
 
-                    let linkedInDisplay = userLinkedIn.isEmpty ? "linkedin.com/in/\(userFullName.lowercased().replacingOccurrences(of: " ", with: "-"))" : userLinkedIn
-                    let gitHubDisplay = userGitHub.isEmpty ? "github.com/\(userFullName.lowercased().components(separatedBy: " ").first ?? "user")-dev" : userGitHub
+                    let linkedInDisplay = userLinkedIn
+                    let gitHubDisplay = userGitHub
 
                     HStack(spacing: 8) {
                         Label(linkedInDisplay, systemImage: "link")
@@ -1210,11 +1292,8 @@ public struct ModernTemplateView: View {
                             }
                         }
                     } else {
-                        // No grouped skill rows: list the resume's skills as one line
-                        if !resume.skills.isEmpty {
-                            Text(resume.skills.joined(separator: ", "))
-                                .font(.system(size: 8.5))
-                        }
+                        Text(resume.skills.joined(separator: ", "))
+                            .font(.system(size: 8.5))
                     }
                 }
                 .foregroundColor(Color.black.opacity(0.85))
@@ -1364,9 +1443,6 @@ public struct ModernTemplateView: View {
                                 }
                             }
                         }
-                    } else {
-                        // No education on this resume: the section stays empty
-                        EmptyView()
                     }
                 }
                 .foregroundColor(Color.black.opacity(0.85))
@@ -2266,12 +2342,13 @@ extension EnvironmentValues {
 // MARK: - Editable Standard Template View
 public struct EditableStandardTemplateView: View {
     @ObservedObject public var viewModel: ResumeViewModel
-    @AppStorage("userFullName") private var userFullName: String = ""
-    @AppStorage("userEmail") private var userEmail: String = ""
-    @AppStorage("userPhone") private var userPhone: String = ""
-    @AppStorage("userLinkedIn") private var userLinkedIn: String = ""
-    @AppStorage("userGitHub") private var userGitHub: String = ""
-    @AppStorage("userLocation") private var userLocation: String = ""
+    private var resume: ResumeDocument { viewModel.activeResume }
+    private var userFullName: String { resume.displayContact.name }
+    private var userEmail: String { resume.displayContact.email }
+    private var userPhone: String { resume.displayContact.phone }
+    private var userLinkedIn: String { resume.displayContact.linkedin }
+    private var userGitHub: String { resume.displayContact.github }
+    private var userLocation: String { resume.displayContact.location }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2282,9 +2359,9 @@ public struct EditableStandardTemplateView: View {
                     .foregroundColor(Color.black)
                     .resumeSelectable(userFullName, font: resumeUIFont(size: 21, isSerif: true, weight: .bold))
 
-                let linkedInDisplay = userLinkedIn.isEmpty ? "linkedin.com/in/\(userFullName.lowercased().replacingOccurrences(of: " ", with: "-"))" : userLinkedIn
-                let gitHubDisplay = userGitHub.isEmpty ? "github.com/\(userFullName.lowercased().components(separatedBy: " ").first ?? "user")-dev" : userGitHub
-                let contactLine = "\(userPhone)  |  \(userEmail)  |  \(linkedInDisplay)  |  \(gitHubDisplay)"
+                let linkedInDisplay = userLinkedIn
+                let gitHubDisplay = userGitHub
+                let contactLine = [userPhone, userEmail, linkedInDisplay, gitHubDisplay].filter { !$0.isEmpty }.joined(separator: "  |  ")
 
                 Text(contactLine)
                     .font(.system(size: 8.5, weight: .regular, design: .serif))
@@ -2337,9 +2414,6 @@ public struct EditableStandardTemplateView: View {
                                 }
                             }
                         }
-                    } else {
-                        // No education on this resume: the section stays empty
-                        EmptyView()
                     }
                 }
             }
@@ -2553,12 +2627,8 @@ public struct EditableStandardTemplateView: View {
                             }
                         }
                     } else {
-                        // No grouped skill rows: list the resume's skills as one line
-                        if !viewModel.activeResume.skills.isEmpty {
-                            Text(viewModel.activeResume.skills.joined(separator: ", "))
-                                .font(.system(size: 8.5, design: .serif))
-                                .resumeSelectable(viewModel.activeResume.skills.joined(separator: ", "), font: resumeUIFont(size: 8.5, isSerif: true))
-                        }
+                        Text(viewModel.activeResume.skills.joined(separator: ", "))
+                            .font(.system(size: 8.5))
                     }
                 }
             }
@@ -2595,11 +2665,12 @@ public struct EditableStandardTemplateView: View {
 // MARK: - Editable Professional Template View (Two-Column Dark Slate Sidebar / Jason Reed Style)
 public struct EditableProfessionalTemplateView: View {
     @ObservedObject public var viewModel: ResumeViewModel
-    @AppStorage("userFullName") private var userFullName: String = ""
-    @AppStorage("userEmail") private var userEmail: String = ""
-    @AppStorage("userPhone") private var userPhone: String = ""
-    @AppStorage("userLinkedIn") private var userLinkedIn: String = ""
-    @AppStorage("userLocation") private var userLocation: String = ""
+    private var resume: ResumeDocument { viewModel.activeResume }
+    private var userFullName: String { resume.displayContact.name }
+    private var userEmail: String { resume.displayContact.email }
+    private var userPhone: String { resume.displayContact.phone }
+    private var userLinkedIn: String { resume.displayContact.linkedin }
+    private var userLocation: String { resume.displayContact.location }
 
     private let sidebarBg = Color(red: 0.12, green: 0.20, blue: 0.29)
     private let textBlue = Color(red: 0.11, green: 0.46, blue: 0.86)
@@ -2619,41 +2690,102 @@ public struct EditableProfessionalTemplateView: View {
                 .resumeSection(.header)
                 .padding(.top, 14)
 
-                // Section: KEY ACHIEVEMENTS (the resume's own achievements; hidden when it has none)
-                if !viewModel.activeResume.achievements.isEmpty {
+                // Existing sidebar styling, populated only from this resume.
                 VStack(alignment: .leading, spacing: 7) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("KEY ACHIEVEMENTS")
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundColor(.white)
                             .tracking(0.5)
-                            .resumeSelectable("KEY ACHIEVEMENTS", font: resumeUIFont(size: 8.5, weight: .bold))
                         Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
                     }
-
-                    ForEach(Array(viewModel.activeResume.achievements.prefix(4).enumerated()), id: \.offset) { _, achievement in
-                        let parts = achievement.components(separatedBy: " — ")
+                    ForEach(Array(resume.achievements.enumerated()), id: \.offset) { index, value in
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(alignment: .top, spacing: 4) {
-                                Image(systemName: "trophy.fill")
-                                    .font(.system(size: 7.5))
-                                    .foregroundColor(.yellow)
-                                Text(parts[0])
+                            HStack(spacing: 4) {
+                                Image(systemName: ["trophy.fill", "bolt.fill", "chart.line.uptrend.xyaxis"][index % 3]).font(.system(size: 7.5)).foregroundColor(.yellow)
+                                Text(value)
                                     .font(.system(size: 8, weight: .bold))
                                     .foregroundColor(.white)
-                                    .resumeSelectable(parts[0], font: resumeUIFont(size: 8, weight: .bold))
-                            }
-                            if parts.count > 1 {
-                                Text(parts.dropFirst().joined(separator: " — "))
-                                    .font(.system(size: 7.2))
-                                    .foregroundColor(Color.white.opacity(0.8))
-                                    .lineSpacing(1.2)
+                                    .resumeSelectable(value, font: resumeUIFont(size: 8, weight: .bold))
                             }
                         }
                     }
                 }
                 .resumeSection(.header)
+                // Existing sidebar styling, populated only from this resume.
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("CERTIFICATION")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .tracking(0.5)
+                        Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
+                    }
+                    ForEach(Array((resume.additionalFacts?.certifications ?? []).enumerated()), id: \.offset) { index, value in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+
+                                Text(value)
+                                    .font(.system(size: 7.8, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .resumeSelectable(value, font: resumeUIFont(size: 7.8, weight: .bold))
+                            }
+                        }
+                    }
                 }
+                .resumeSection(.header)
+                // Existing sidebar styling, populated only from this resume.
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("PASSIONS")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .tracking(0.5)
+                        Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
+                    }
+                    ForEach(Array((resume.additionalFacts?.interests ?? []).enumerated()), id: \.offset) { index, value in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Image(systemName: ["cpu", "iphone"][index % 2]).font(.system(size: 7.5)).foregroundColor(.white)
+                                Text(value)
+                                    .font(.system(size: 7.8, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .resumeSelectable(value, font: resumeUIFont(size: 7.8, weight: .bold))
+                            }
+                        }
+                    }
+                }
+                .resumeSection(.header)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("FAVORITE QUOTE").font(.system(size: 8.5, weight: .bold)).foregroundColor(.white).tracking(0.5)
+                    Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
+                    Text(resume.additionalFacts?.quote ?? "").font(.system(size: 7.2).italic()).foregroundColor(Color.white.opacity(0.9))
+                    Text(resume.additionalFacts?.quoteAuthor ?? "").font(.system(size: 6.8)).foregroundColor(Color.white.opacity(0.7))
+                }
+                .resumeSection(.header)
+                // Existing sidebar styling, populated only from this resume.
+                VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("LANGUAGES")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .tracking(0.5)
+                        Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.6)
+                    }
+                    ForEach(Array((resume.additionalFacts?.languages ?? []).enumerated()), id: \.offset) { index, value in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+
+                                Text(value)
+                                    .font(.system(size: 7.2))
+                                    .foregroundColor(.white)
+                                    .resumeSelectable(value, font: resumeUIFont(size: 7.2))
+                                Spacer()
+                            }
+                        }
+                    }
+                }
+                .resumeSection(.header)
 
                 Spacer()
             }
@@ -2666,10 +2798,10 @@ public struct EditableProfessionalTemplateView: View {
             VStack(alignment: .leading, spacing: 11) {
                 // Header Headline & Contact
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("AI/ML Intern | Full-Stack & Systems Software Engineer")
+                    Text(resume.experiences.first?.role ?? "")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundColor(textBlue)
-                        .resumeSelectable("AI/ML Intern | Full-Stack & Systems Software Engineer", font: resumeUIFont(size: 9.5, weight: .bold))
+                        .resumeSelectable(resume.experiences.first?.role ?? "", font: resumeUIFont(size: 9.5, weight: .bold))
 
                     HStack(spacing: 5) {
                         HStack(spacing: 2) {
@@ -2686,7 +2818,7 @@ public struct EditableProfessionalTemplateView: View {
                         HStack(spacing: 2) {
                             Image(systemName: "link")
                                 .font(.system(size: 6.5))
-                            let lIn = userLinkedIn.isEmpty ? "linkedin.com/in/\(userFullName.lowercased().replacingOccurrences(of: " ", with: "-"))" : userLinkedIn
+                            let lIn = userLinkedIn
                             Text(lIn)
                                 .font(.system(size: 6.8))
                                 .resumeSelectable(lIn, font: resumeUIFont(size: 6.8))
@@ -2937,9 +3069,6 @@ public struct EditableProfessionalTemplateView: View {
                                 }
                             }
                         }
-                    } else {
-                        // No education on this resume: the section stays empty
-                        EmptyView()
                     }
                 }
                 .resumeSection(.education)
@@ -2962,12 +3091,13 @@ public struct EditableProfessionalTemplateView: View {
 // MARK: - Editable Modern Template View (Contemporary Blue Accent / Photo Header Style)
 public struct EditableModernTemplateView: View {
     @ObservedObject public var viewModel: ResumeViewModel
-    @AppStorage("userFullName") private var userFullName: String = ""
-    @AppStorage("userEmail") private var userEmail: String = ""
-    @AppStorage("userPhone") private var userPhone: String = ""
-    @AppStorage("userLinkedIn") private var userLinkedIn: String = ""
-    @AppStorage("userGitHub") private var userGitHub: String = ""
-    @AppStorage("userLocation") private var userLocation: String = ""
+    private var resume: ResumeDocument { viewModel.activeResume }
+    private var userFullName: String { resume.displayContact.name }
+    private var userEmail: String { resume.displayContact.email }
+    private var userPhone: String { resume.displayContact.phone }
+    private var userLinkedIn: String { resume.displayContact.linkedin }
+    private var userGitHub: String { resume.displayContact.github }
+    private var userLocation: String { resume.displayContact.location }
 
     private let headerBlue = Color(red: 0.11, green: 0.44, blue: 0.72)
 
@@ -2982,8 +3112,8 @@ public struct EditableModernTemplateView: View {
                         .resumeSelectable(userFullName, font: resumeUIFont(size: 21, weight: .bold))
 
                     let locDisplay = userLocation
-                    let linkedInDisplay = userLinkedIn.isEmpty ? "linkedin.com/in/\(userFullName.lowercased().replacingOccurrences(of: " ", with: "-"))" : userLinkedIn
-                    let gitHubDisplay = userGitHub.isEmpty ? "github.com/\(userFullName.lowercased().components(separatedBy: " ").first ?? "user")-dev" : userGitHub
+                    let linkedInDisplay = userLinkedIn
+                    let gitHubDisplay = userGitHub
 
                     HStack(spacing: 8) {
                         Label {
@@ -3093,12 +3223,8 @@ public struct EditableModernTemplateView: View {
                             }
                         }
                     } else {
-                        // No grouped skill rows: list the resume's skills as one line
-                        if !viewModel.activeResume.skills.isEmpty {
-                            Text(viewModel.activeResume.skills.joined(separator: ", "))
-                                .font(.system(size: 8.5))
-                                .resumeSelectable(viewModel.activeResume.skills.joined(separator: ", "), font: resumeUIFont(size: 8.5))
-                        }
+                        Text(viewModel.activeResume.skills.joined(separator: ", "))
+                            .font(.system(size: 8.5))
                     }
                 }
                 .foregroundColor(Color.black.opacity(0.85))
@@ -3286,9 +3412,6 @@ public struct EditableModernTemplateView: View {
                                 }
                             }
                         }
-                    } else {
-                        // No education on this resume: the section stays empty
-                        EmptyView()
                     }
                 }
                 .foregroundColor(Color.black.opacity(0.85))
@@ -3690,6 +3813,23 @@ public struct AIChatMessageRow: View {
 public struct ResumeFullPrintPreviewScreen: View {
     @ObservedObject public var viewModel: ResumeViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var exportRequest = 0
+    @State private var exportDocument: ResumePDFFile?
+    @State private var isExporting = false
+    @State private var exportError: String?
+    @State private var exportGeneration: UUID?
+
+    private func receivedPDF(_ result: Result<Data, Error>) {
+        guard exportGeneration == BackendSession.shared.generation else { viewModel.finishPDFExport(saved: false); return }
+        switch result {
+        case .success(let data):
+            exportDocument = ResumePDFFile(data: data)
+            isExporting = true
+        case .failure(let error):
+            viewModel.finishPDFExport(saved: false)
+            exportError = error.localizedDescription
+        }
+    }
 
     public var body: some View {
         ZStack {
@@ -3697,10 +3837,13 @@ public struct ResumeFullPrintPreviewScreen: View {
 
             VStack(spacing: 12) {
                 // A4 pages fill the space above the button; swipe between pages, pinch to zoom
-                ResumeA4SheetView(resume: viewModel.activeResume)
+                ResumeA4SheetView(resume: viewModel.activeResume, exportRequest: exportRequest, onExport: receivedPDF)
 
                 Button {
-                    viewModel.downloadResumePDF()
+                    guard !viewModel.isDownloadingPDF else { return }
+                    exportGeneration = BackendSession.shared.generation
+                    viewModel.beginPDFExport()
+                    exportRequest += 1
                 } label: {
                     HStack(spacing: 8) {
                         if viewModel.isDownloadingPDF {
@@ -3722,6 +3865,28 @@ public struct ResumeFullPrintPreviewScreen: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }
+        }
+        .fileExporter(isPresented: $isExporting, document: exportDocument, contentTypes: [.pdf],
+                      defaultFilename: viewModel.activeResume.fileName) { result in
+            guard exportGeneration == BackendSession.shared.generation else { viewModel.finishPDFExport(saved: false); return }
+            switch result {
+            case .success: viewModel.finishPDFExport(saved: true)
+            case .failure(let error):
+                viewModel.finishPDFExport(saved: false)
+                exportError = error.localizedDescription
+            }
+            exportDocument = nil
+        } onCancellation: {
+            viewModel.finishPDFExport(saved: false)
+            exportDocument = nil
+        }
+        .alert("Couldn’t Save PDF", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button("OK", role: .cancel) { exportError = nil }
+        } message: { Text(exportError ?? "") }
+        .onReceive(NotificationCenter.default.publisher(for: .backendSessionDidReset)) { _ in
+            isExporting = false
+            exportDocument = nil
+            viewModel.finishPDFExport(saved: false)
         }
         .navigationTitle("Final PDF Preview")
         .navigationBarTitleDisplayMode(.inline)
@@ -3806,6 +3971,8 @@ extension View {
 // MARK: - A4 Pages (fixed 1 : √2 paper; each of the resume's pages fitted to a sheet, very long content split by height; pinch to zoom)
 struct ResumeA4SheetView: View {
     let resume: ResumeDocument
+    var exportRequest: Int = 0
+    var onExport: (Result<Data, Error>) -> Void = { _ in }
 
     static let measureSpace = "resumeA4Measure"
 
@@ -3899,6 +4066,19 @@ struct ResumeA4SheetView: View {
             .onChange(of: currentPage) { resetZoom() }
         }
         .background(measurement)
+        .onChange(of: exportRequest) { _, _ in
+            do {
+                guard contentHeight > 0 else { throw ResumePDFExporter.ExportError.unavailable }
+                let starts = pageStarts
+                let count = fitsOnSheets ? sectionPages.count : starts.count
+                let pages = (0..<count).map { index in
+                    let start: CGFloat = fitsOnSheets ? 0 : starts[index]
+                    let end = index + 1 < starts.count ? starts[index + 1] : contentHeight
+                    return AnyView(page(index, start: start, length: end - start))
+                }
+                onExport(.success(try ResumePDFExporter.render(pages: pages, layoutSize: CGSize(width: baseWidth, height: baseHeight))))
+            } catch { onExport(.failure(error)) }
+        }
     }
 
     /// Hidden layouts that decide where the pages break
@@ -4157,10 +4337,7 @@ public struct ResumeDownloadConfirmationScreen: View {
 public struct AddResumeOptionsSheet: View {
     public let onAddResume: () -> Void
     public let onBuildFromProfile: () -> Void
-    /// Building from the profile needs a filled-in profile; otherwise the sheet explains why not
-    public var isProfileComplete: Bool = false
     @Environment(\.dismiss) private var dismiss
-    @State private var showProfileIncompleteAlert: Bool = false
 
     public var body: some View {
         NavigationStack {
@@ -4232,12 +4409,8 @@ public struct AddResumeOptionsSheet: View {
 
                         // Option 2: Build Resume from Profile (Requires complete profile)
                         Button {
-                            if isProfileComplete {
-                                dismiss()
-                                onBuildFromProfile()
-                            } else {
-                                showProfileIncompleteAlert = true
-                            }
+                            dismiss()
+                            onBuildFromProfile()
                         } label: {
                             HStack(spacing: 14) {
                                 ZStack {
@@ -4282,11 +4455,6 @@ public struct AddResumeOptionsSheet: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .alert("Complete Your Profile", isPresented: $showProfileIncompleteAlert) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text("Building a resume from your profile requires 100% profile completion. Please complete your profile details first.")
-            }
         }
         .presentationDetents([.fraction(0.38), .medium])
         .presentationDragIndicator(.visible)
@@ -4297,7 +4465,31 @@ public struct AddResumeOptionsSheet: View {
 public struct ResumeUploadModalView: View {
     @ObservedObject public var viewModel: ResumeViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var showingFilePicker: Bool = false
+    @State private var showingFilePicker = false
+    @State private var isUploading = false
+    @State private var uploadError: String?
+
+    private func importFile(_ result: Result<[URL], Error>) {
+        guard !isUploading else { return }
+        switch result {
+        case .failure(let error): uploadError = error.localizedDescription
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            isUploading = true
+            let generation = BackendSession.shared.generation
+            Task {
+                defer { isUploading = false }
+                do {
+                    let file = try await Task.detached(priority: .userInitiated) { try ResumeSource.prepare(url) }.value
+                    guard generation == BackendSession.shared.generation else { return }
+                    let saved = await viewModel.importBackendResume(file).value
+                    guard generation == BackendSession.shared.generation else { return }
+                    if saved { dismiss() }
+                    else { uploadError = BackendSession.shared.failures["Upload resume"] ?? "The upload couldn’t finish. Your file is unchanged." }
+                } catch { uploadError = error.localizedDescription }
+            }
+        }
+    }
 
     public var body: some View {
         NavigationStack {
@@ -4319,7 +4511,7 @@ public struct ResumeUploadModalView: View {
                         .padding(.horizontal, 48)
 
                         HStack {
-                            AlineCloseButton { dismiss() }
+                            AlineCloseButton { dismiss() }.disabled(isUploading)
                             Spacer()
                         }
                     }
@@ -4366,6 +4558,7 @@ public struct ResumeUploadModalView: View {
                             .alineGlassCapsule(selected: true)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isUploading)
                     .padding(.horizontal, 20)
 
                     Spacer()
@@ -4374,14 +4567,13 @@ public struct ResumeUploadModalView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
         }
+        .fileImporter(isPresented: $showingFilePicker, allowedContentTypes: [.pdf, UTType(filenameExtension: "docx") ?? .data], allowsMultipleSelection: false, onCompletion: importFile)
+        .interactiveDismissDisabled(isUploading)
+        .alert("Couldn’t Upload Resume", isPresented: Binding(get: { uploadError != nil }, set: { if !$0 { uploadError = nil } })) {
+            Button("OK", role: .cancel) { uploadError = nil }
+        } message: { Text(uploadError ?? "") }
         .presentationDetents([.fraction(0.50), .medium])
         .presentationDragIndicator(.visible)
-        .fileImporter(isPresented: $showingFilePicker, allowedContentTypes: [.pdf]) { result in
-            if case .success(let url) = result {
-                viewModel.importResume(from: url)
-                dismiss()
-            }
-        }
     }
 }
 

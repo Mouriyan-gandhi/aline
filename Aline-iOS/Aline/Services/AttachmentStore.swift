@@ -1,53 +1,71 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// Achievement attachment files: uploaded to the backend (`/files/{achievement id}`) and kept
-/// in Documents/Attachments so they open instantly and offline on this device.
+@MainActor
 enum AttachmentStore {
-    private struct UploadRequest: Encodable {
-        let deviceId: String
+    struct Pending {
+        let token = UUID()
         let filename: String
         let contentType: String
-        let dataBase64: String
+        let data: Data
+    }
+    static var pending: [String: Pending] = [:]
+
+    static func stage(_ url: URL, id: String) throws -> String {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType ?? UTType(filenameExtension: url.pathExtension)
+        guard let contentType = type?.preferredMIMEType,
+              ["application/pdf", "image/jpeg", "image/png", "image/heic", "image/heif", "image/gif", "image/webp"].contains(contentType) else {
+            throw AttachmentError.unsupported
+        }
+        if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 8 * 1024 * 1024 { throw AttachmentError.tooLarge }
+        let data = try Data(contentsOf: url)
+        guard data.count <= 8 * 1024 * 1024 else { throw AttachmentError.tooLarge }
+        pending[id] = Pending(filename: url.lastPathComponent, contentType: contentType, data: data)
+        return url.lastPathComponent
     }
 
-    private static func folder(for id: String) -> URL {
-        URL.documentsDirectory.appendingPathComponent("Attachments/\(id)", isDirectory: true)
+    static func upload(_ entry: Pending, id: String) async throws {
+        struct Request: Encodable {
+            let deviceId: String
+            let filename: String
+            let contentType: String
+            let dataBase64: String
+        }
+        let request = Request(deviceId: DeviceIdentity.deviceID, filename: entry.filename, contentType: entry.contentType, dataBase64: entry.data.base64EncodedString())
+        let _: EmptyResponse = try await APIClient.send("files/\(id)", method: "PUT", body: request)
     }
 
-    /// Copies the picked file (call while its security-scoped access is open) and uploads it.
-    static func store(_ pickedURL: URL, forAchievement id: String) {
-        guard let data = try? Data(contentsOf: pickedURL) else { return }
-        let filename = pickedURL.lastPathComponent
-        let contentType = UTType(filenameExtension: pickedURL.pathExtension)?.preferredMIMEType ?? "application/pdf"
-        let folder = folder(for: id)
-        try? FileManager.default.removeItem(at: folder)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? data.write(to: folder.appendingPathComponent(filename))
+    static func download(_ id: String) async throws -> Data {
+        try await APIClient.raw("files/\(id)", method: "GET", query: APIClient.deviceQuery(), body: Optional<Int>.none)
+    }
 
-        Task {
-            let request = UploadRequest(
-                deviceId: DeviceIdentity.deviceID, filename: filename, contentType: contentType,
-                dataBase64: data.base64EncodedString()
-            )
-            _ = try? await APIClient.raw("files/\(id)", method: "PUT", body: request)
+    enum AttachmentError: LocalizedError {
+        case unsupported, tooLarge
+        var errorDescription: String? {
+            switch self {
+            case .unsupported: return "The attachment format is unsupported by the backend."
+            case .tooLarge: return "The attachment exceeds the backend's 8 MiB limit."
+            }
         }
     }
+}
 
-    /// The attachment on this device, downloading it from the backend first if needed.
-    static func localURL(forAchievement id: String, filename: String) async -> URL? {
-        let local = folder(for: id).appendingPathComponent(filename)
-        if FileManager.default.fileExists(atPath: local.path) { return local }
-        guard let data = try? await APIClient.raw(
-            "files/\(id)", method: "GET", query: APIClient.deviceQuery(), body: Optional<Int>.none
-        ) else { return nil }
-        try? FileManager.default.createDirectory(at: folder(for: id), withIntermediateDirectories: true)
-        try? data.write(to: local)
-        return local
+extension AttachmentStore {
+    static func previewFile(id: String, filename: String) async throws -> URL {
+        let data = try await download(id)
+        try Task.checkCancellation()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("AlineAttachmentPreview").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = URL(fileURLWithPath: filename).lastPathComponent
+        let url = folder.appendingPathComponent(name.isEmpty ? "Attachment" : name)
+        try data.write(to: url, options: .atomic)
+        return url
     }
-
-    static func delete(forAchievement id: String) {
-        try? FileManager.default.removeItem(at: folder(for: id))
-        Task { try? await APIClient.delete("files/\(id)", query: APIClient.deviceQuery()) }
+    static func removePreview(_ url: URL) {
+        let folder = url.deletingLastPathComponent()
+        guard folder.deletingLastPathComponent().lastPathComponent == "AlineAttachmentPreview" else { return }
+        try? FileManager.default.removeItem(at: folder)
     }
 }

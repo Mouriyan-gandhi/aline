@@ -1,48 +1,54 @@
-# Deploying the backend to Render (free tier)
+# Aline development deployment
 
-Everything code-side is ready (`Dockerfile`, `render.yaml`, `/health` endpoint). The remaining
-steps need your own accounts — I can't create those for you. Takes about 5 minutes.
+The deployment uses one Render Free Docker web service and external Supabase PostgreSQL.
+Render Dashboard/MCP service settings are the active deployment configuration. This is a
+team-testing deployment; it does not establish that every app feature is complete.
 
-## 1. Push this repo to GitHub
+## Configuration
 
-```bash
-# From the aline/ project root:
-gh repo create aline --private --source=. --remote=origin   # if you have gh CLI + are logged in
-# OR, without gh CLI: create a new empty repo at github.com/new, then:
-git remote add origin https://github.com/<your-username>/aline.git
-git branch -M main
-git push -u origin main
-```
+- Repository: Harshit-OO7/Aline-Backend, branch codex/supabase-render-20261219.
+- Service root: backend; Dockerfile: ./Dockerfile; listen: 0.0.0.0:8080.
+- Compute plan: free; health check: /health (includes a database query).
+- DATABASE_URL: private Supabase transaction-pooler URI, set in Render environment settings.
+- ALINE_AUTH_MODE=supabase and SEED_DEMO_QUESTIONS=0.
+- The existing public Supabase URL/publishable key identify the development Auth project.
+  SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY can override them.
+- No admin secret is needed for runtime token validation. SUPABASE_SECRET_KEY is configured
+  privately on the backend for coordinated Auth/app-data account deletion with durable retries.
 
-## 2. Create a Render account and connect the repo
+## Data and migration
 
-1. Go to https://render.com and sign up (GitHub OAuth is the fastest option — it'll also
-   grant repo access in the same step).
-2. Click **New +** → **Blueprint**.
-3. Select the `aline` repo you just pushed. Render will detect `backend/render.yaml`
-   automatically and show the `aline-backend` service it defines.
-4. Click **Apply** / **Create**. Render builds the Dockerfile and deploys — first build takes
-   a few minutes.
+All account/community/resume metadata and original upload bytes use the private aline
+PostgreSQL schema. Bytes use BYTEA columns so the document and file commit atomically.
+This consumes the Supabase database allowance; separate object storage is not used yet.
+No data relies on Render's local filesystem. The SQLite path remains for local fixtures.
+Render startup refuses to fall back to SQLite when DATABASE_URL is missing.
 
-## 3. Get the live URL
+Private schema access is revoked from PUBLIC, anon and authenticated database roles;
+RLS is enabled without client policies. The backend connects using its trusted server
+connection and derives request ownership from a Supabase-validated bearer token.
+Database credentials must never be embedded in iOS, committed, or printed in logs.
 
-Once deployed, Render gives you a URL like `https://aline-backend.onrender.com`. Test it:
+Create a consistent local SQLite backup and upgrade that snapshot using init_db with
+SQLite selected, then run `python -m app.migrate_sqlite /private/path/snapshot.db` with
+DATABASE_URL configured. The importer refuses a nonempty destination, compares every
+field and file byte, commits in one transaction, and recognizes repeated imports.
+Never automatically assign legacy device identities to a different Supabase user.
 
-```bash
-curl https://aline-backend.onrender.com/health
-curl https://aline-backend.onrender.com/companies
-```
+## Verification
 
-## 4. Point the iOS app at it
+`PYTHONPATH=backend python -m unittest discover -s tests -v` runs local contracts.
+Set ALINE_TEST_POSTGRES_URL explicitly to also exercise disposable aline_test_* schemas.
+Tests never truncate the live aline schema. /health returning 200 and data_store=postgresql
+verifies database connectivity; verify private routes reject unauthenticated requests too.
 
-The app already points at the live service (`https://aline-backend-wdp6.onrender.com`) in
-`Aline-iOS/Aline/Services/Networking/APIClient.swift` (`baseURL`). To use a local backend
-instead, set the scheme's environment variable `ALINE_API_BASE_URL=http://127.0.0.1:8000`.
+## iOS and free limits
 
-## Known trade-off on the free tier
+Open Aline-iOS/Aline.xcodeproj and choose the Aline Cloud scheme for hosted
+testing; the shared HTTPS API URL is configured. Aline Local retains localhost for Mac simulator work.
+App appearance and navigation are unchanged by deployment configuration.
 
-Render's free web services spin down after 15 minutes of no traffic, and take about a minute
-to wake up on the next request. The backend already handles this gracefully (the `/jobs`
-endpoint waits for a fresh scrape if the cache is cold rather than returning nothing) — so the
-first request after idle time is just slower, not broken. Fine for TestFlight-stage testing;
-if it becomes annoying later, Render's $7/mo Starter tier removes the spin-down.
+Render Free may sleep after 15 minutes without traffic and take about a minute to wake.
+The existing opensync-api service shares workspace free allowances. No paid disk, paid
+compute, managed Render database or always-on worker is required or provisioned.
+Official limits: https://render.com/docs/free

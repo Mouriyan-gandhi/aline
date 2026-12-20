@@ -1,0 +1,12 @@
+{
+  "repo": "homarr-labs/dashboard-icons",
+  "sha": "a3b1928ca23eb004d33577c7473474aeb0d58bef",
+  "branch": "main",
+  "license": {
+    "key": "apache-2.0",
+    "name": "Apache License 2.0",
+    "spdx_id": "Apache-2.0",
+    "url": "https://api.github.com/licenses/apache-2.0",
+    "node_id": "MDc6TGljZW5zZTI="
+  }
+}

@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Discover Feed View (Left Screen in Reference Image)
 public struct DiscoverFeedView: View {
-    @AppStorage("userFullName") private var userFullName: String = ""
+    @AppStorage("userFullName") private var userFullName: String = "Aarav Sharma"
     @State private var searchActive: Bool = false
     @State private var screenHeight: CGFloat = 900
     @State private var topInset: CGFloat = 59
@@ -22,6 +22,7 @@ public struct DiscoverFeedView: View {
     }
 
     public var body: some View {
+        NavigationStack {
         ZStack(alignment: .bottom) {
             DiscoverBackgroundArtwork()
 
@@ -167,12 +168,6 @@ public struct DiscoverFeedView: View {
                                             }
                                         }
                                     )
-                                    .contextMenu {
-                                        // "Not relevant": hides the job and steers recommendations away from similar ones
-                                        Button("Not relevant", systemImage: "hand.thumbsdown") {
-                                            withAnimation(AlineTheme.fastSpring) { viewModel.dismissJob(opp.id) }
-                                        }
-                                    }
                                 }
                             }
                             .padding(.horizontal, 24)
@@ -221,12 +216,6 @@ public struct DiscoverFeedView: View {
                                             }
                                         }
                                     )
-                                    .contextMenu {
-                                        // "Not relevant": hides the job and steers recommendations away from similar ones
-                                        Button("Not relevant", systemImage: "hand.thumbsdown") {
-                                            withAnimation(AlineTheme.fastSpring) { viewModel.dismissJob(opp.id) }
-                                        }
-                                    }
                                 }
                             }
                             .padding(.horizontal, 24)
@@ -267,11 +256,7 @@ public struct DiscoverFeedView: View {
                         }
 
                         // Content Area: Empty State OR Normal Horizontal Scroll (>85% Match)
-                        if recommendedJobs.isEmpty && viewModel.isLoading {
-                            // First fetch (or a cold backend) can take a while: say so instead of "nothing found"
-                            DiscoverLoadingCard()
-                                .padding(.horizontal, 24)
-                        } else if recommendedJobs.isEmpty {
+                        if recommendedJobs.isEmpty {
                             VStack(spacing: 12) {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 32, weight: .bold))
@@ -327,13 +312,7 @@ public struct DiscoverFeedView: View {
                                                 }
                                             }
                                         )
-                                        .contextMenu {
-                                            // "Not relevant": hides the job and steers recommendations away from similar ones
-                                            Button("Not relevant", systemImage: "hand.thumbsdown") {
-                                                withAnimation(AlineTheme.fastSpring) { viewModel.dismissJob(opp.id) }
-                                            }
-                                        }
-                                        .frame(width: 330, height: 226)
+                                        .frame(width: 330, height: 158)
                                     }
                                 }
                                 .padding(.horizontal, 24)
@@ -353,12 +332,6 @@ public struct DiscoverFeedView: View {
                                                     showingDetailFor = opp
                                                 }
                                             )
-                                            .contextMenu {
-                                                // "Not relevant": hides the job and steers recommendations away from similar ones
-                                                Button("Not relevant", systemImage: "hand.thumbsdown") {
-                                                    withAnimation(AlineTheme.fastSpring) { viewModel.dismissJob(opp.id) }
-                                                }
-                                            }
                                         }
                                     }
                                     .padding(.horizontal, 24)
@@ -392,7 +365,8 @@ public struct DiscoverFeedView: View {
                 .ignoresSafeArea(edges: .top)
                 .allowsHitTesting(false)
         }
-        .fullScreenCover(item: $showingDetailFor) { opportunity in
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(item: $showingDetailFor) { opportunity in
             JobDetailView(
                 opportunity: opportunity,
                 viewModel: viewModel,
@@ -400,7 +374,7 @@ public struct DiscoverFeedView: View {
                 resumeViewModel: resumeViewModel
             )
         }
-        .fullScreenCover(isPresented: $showingRecommendedAll) {
+        .navigationDestination(isPresented: $showingRecommendedAll) {
             AllOpportunitiesView(
                 viewModel: viewModel,
                 navViewModel: navViewModel,
@@ -409,7 +383,7 @@ public struct DiscoverFeedView: View {
                 isExploreMore: false
             )
         }
-        .fullScreenCover(isPresented: $showingExploreMoreAll) {
+        .navigationDestination(isPresented: $showingExploreMoreAll) {
             AllOpportunitiesView(
                 viewModel: viewModel,
                 navViewModel: navViewModel,
@@ -420,6 +394,12 @@ public struct DiscoverFeedView: View {
         }
         .sheet(isPresented: $viewModel.showFilterSheet) {
             DiscoverFilterSheet(viewModel: viewModel)
+        }
+        .onAppear {
+            if let opp = navViewModel.targetOpportunity {
+                showingDetailFor = opp
+                navViewModel.targetOpportunity = nil
+            }
         }
         .onChange(of: navViewModel.targetOpportunity) { _, newOpp in
             if let opp = newOpp {
@@ -436,10 +416,16 @@ public struct DiscoverFeedView: View {
             }
         }
         .environment(\.colorScheme, .light)
+        }
     }
 
+    /// The big heading follows the selected tab
     private var headlineTitle: String {
-        "EXPLORE\nOPPORTUNITIES"
+        switch viewModel.selectedFilterTab {
+        case .recommended: return "EXPLORE\nOPPORTUNITIES"
+        case .liked: return "LIKED\nOPPORTUNITIES"
+        case .applied: return "APPLIED\nOPPORTUNITIES"
+        }
     }
 
     private var headlineSubtitle: String {
@@ -447,43 +433,16 @@ public struct DiscoverFeedView: View {
         case .recommended:
             return "\(viewModel.filteredOpportunities.count) Top Opportunities"
         case .liked:
-            return "\(viewModel.filteredOpportunities.count) Liked Opportunities"
+            let count = viewModel.filteredOpportunities.count
+            return count == 1 ? "1 opportunity you liked" : "\(count) opportunities you liked"
         case .applied:
-            return "\(viewModel.filteredOpportunities.count) Applied Opportunities"
+            let count = viewModel.filteredOpportunities.count
+            return count == 1 ? "1 opportunity you applied to" : "\(count) opportunities you applied to"
         }
     }
 }
 
 // MARK: - Explore More Pinned Section Header (Sticky at top, seamless background matching Discover artwork)
-/// Shown in place of the Recommended cards while the job feed loads — same white card as the
-/// empty state, with a spinner instead of the magnifying glass.
-struct DiscoverLoadingCard: View {
-    var body: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.large)
-                .tint(AlineTheme.inkMuted)
-                .padding(.top, 30)
-            Text("Finding opportunities for you")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(AlineTheme.inkPrimary)
-            Text("Fetching the latest openings from company career sites. The first load can take a minute.")
-                .font(.system(size: 13))
-                .foregroundColor(AlineTheme.inkSecondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 30)
-        }
-        .frame(maxWidth: .infinity)
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.black.opacity(0.08), lineWidth: 1)
-        )
-    }
-}
-
 public struct ExploreMorePinnedHeader: View {
     public let count: Int
     public let screenHeight: CGFloat
@@ -563,6 +522,7 @@ public struct AllOpportunitiesView: View {
 
     private var displayOpportunities: [Opportunity] {
         if isExploreMore {
+            // Already ordered: preferred cities first, then by match
             return viewModel.exploreMoreOpportunities
         } else {
             return viewModel.recommendedOpportunities
@@ -674,12 +634,6 @@ public struct AllOpportunitiesView: View {
                                             showingDetailFor = opp
                                         }
                                     )
-                                    .contextMenu {
-                                        // "Not relevant": hides the job and steers recommendations away from similar ones
-                                        Button("Not relevant", systemImage: "hand.thumbsdown") {
-                                            withAnimation(AlineTheme.fastSpring) { viewModel.dismissJob(opp.id) }
-                                        }
-                                    }
                                 }
                             }
                             .padding(.horizontal, 24)
@@ -698,6 +652,7 @@ public struct AllOpportunitiesView: View {
                                             withAnimation(AlineTheme.fastSpring) {
                                                 highlightedCardId = opp.id
                                             }
+                                            showingDetailFor = opp
                                         },
                                         onOpenDetail: {
                                             showingDetailFor = opp
@@ -708,12 +663,6 @@ public struct AllOpportunitiesView: View {
                                             }
                                         }
                                     )
-                                    .contextMenu {
-                                        // "Not relevant": hides the job and steers recommendations away from similar ones
-                                        Button("Not relevant", systemImage: "hand.thumbsdown") {
-                                            withAnimation(AlineTheme.fastSpring) { viewModel.dismissJob(opp.id) }
-                                        }
-                                    }
                                 }
                             }
                             .padding(.horizontal, 20)
@@ -725,7 +674,9 @@ public struct AllOpportunitiesView: View {
                 }
             }
         }
-        .fullScreenCover(item: $showingDetailFor) { opportunity in
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .navigationDestination(item: $showingDetailFor) { opportunity in
             JobDetailView(
                 opportunity: opportunity,
                 viewModel: viewModel,
@@ -735,6 +686,12 @@ public struct AllOpportunitiesView: View {
         }
         .sheet(isPresented: $viewModel.showFilterSheet) {
             DiscoverFilterSheet(viewModel: viewModel)
+        }
+        .onAppear {
+            if let opp = navViewModel.targetOpportunity {
+                showingDetailFor = opp
+                navViewModel.targetOpportunity = nil
+            }
         }
         .onChange(of: navViewModel.targetOpportunity) { _, newOpp in
             if let opp = newOpp {
@@ -1034,12 +991,68 @@ public struct DiscoverFilterSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let jobTypes = ["All", "Internship", "Full Time"]
-    // Filter options come from the jobs actually in the feed (see DiscoverViewModel.rebuildFilterOptions)
-    var roles: [String] { ["All Roles"] + viewModel.roleOptions }
-    var locations: [String] { ["All"] + viewModel.locationOptions }
+    let roles = [
+        "All Roles",
+        "Software Development Engineer",
+        "Product Design",
+        "Cloud Solutions Architect",
+        "Machine Learning",
+        "Autonomous Systems",
+        "Battery & Firmware",
+        "Data Science",
+        "UI/UX Prototyper",
+        "Security Engineering"
+    ]
+    let locations = [
+        "All",
+        "Bengaluru, India",
+        "Hyderabad, India",
+        "Mumbai, India",
+        "Gurugram, India",
+        "Noida, India",
+        "Pune, India",
+        "Remote"
+    ]
     let workModes = ["All", "Remote", "Hybrid", "On-site"]
-    var skillsList: [String] { ["All Skills"] + viewModel.skillOptions }
-    var companiesList: [String] { ["All Companies"] + viewModel.companyOptions }
+    let skillsList = [
+        "All Skills",
+        "Python",
+        "Swift",
+        "SwiftUI",
+        "C++",
+        "Java",
+        "Go",
+        "Figma",
+        "Machine Learning",
+        "React",
+        "Kafka",
+        "Docker",
+        "Kubernetes",
+        "SQL"
+    ]
+    let companiesList = [
+        "All Companies",
+        "Ola",
+        "Flipkart",
+        "Apple",
+        "Google",
+        "Microsoft",
+        "Meta",
+        "Amazon",
+        "Netflix",
+        "Spotify",
+        "Uber",
+        "CRED",
+        "Razorpay",
+        "Swiggy",
+        "Zomato",
+        "Stripe",
+        "OpenAI",
+        "Anthropic",
+        "Nvidia",
+        "Zerodha",
+        "Groww"
+    ]
     let gradYearsList: [String] = ["All Years"] + (2015...2030).reversed().map { String($0) }
     let postedTimeOptions = ["All", "Recent", "Newest to Oldest", "Oldest to Newest"]
 

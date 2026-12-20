@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 public struct OnboardingFlowView: View {
     @ObservedObject public var navViewModel: AppNavigationViewModel
     @State private var currentStep: Int = 1
+    @State private var isSubmitting = false
+    /// Scroll position of the step content, sent back to the top whenever the step changes
+    @State private var stepScrollPosition = ScrollPosition(edge: .top)
 
     // Step 1: Opportunity Goal
     // Nothing is preselected: the user makes every choice themselves
@@ -31,9 +34,61 @@ public struct OnboardingFlowView: View {
     // Step 5: Resume Upload
     @State private var uploadedResumeName: String? = nil
     @State private var uploadedResumeSize: String? = nil
-    /// App-owned copy of the picked file, read after onboarding finishes
-    @State private var uploadedResumeURL: URL? = nil
     @State private var showFileImporter: Bool = false
+    @State private var uploadedResumeID: String?
+    @State private var uploadedResumeDocument: ResumeDocument?
+    @State private var isHandlingResume = false
+    @State private var resumeUploadError: String?
+
+    private func importOnboardingResume(_ result: Result<[URL], Error>) {
+        guard !isHandlingResume else { return }
+        switch result {
+        case .failure(let error): resumeUploadError = error.localizedDescription
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            isHandlingResume = true
+            let generation = BackendSession.shared.generation
+            Task {
+                defer { isHandlingResume = false }
+                do {
+                    let file = try await Task.detached(priority: .userInitiated) { try ResumeSource.prepare(url) }.value
+                    guard generation == BackendSession.shared.generation else { return }
+                    var document = ResumeSource.document(for: file, id: uploadedResumeID ?? UUID().uuidString)
+                    document.isDefault = true
+                    let success = await BackendSession.shared.write("Upload onboarding resume") {
+                        let saved = try await ResumeSource.upload(file, document: document)
+                        return {
+                            uploadedResumeDocument = saved
+                            uploadedResumeID = saved.id
+                            uploadedResumeName = saved.fileName
+                            uploadedResumeSize = saved.fileSize + " · Analysed"
+                        }
+                    }.value
+                    if !success, generation == BackendSession.shared.generation {
+                        resumeUploadError = BackendSession.shared.failures["Upload onboarding resume"]
+                    }
+                } catch { resumeUploadError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func removeOnboardingResume() {
+        guard let id = uploadedResumeID, !isHandlingResume else { return }
+        isHandlingResume = true
+        Task {
+            defer { isHandlingResume = false }
+            let success = await BackendSession.shared.write("Remove onboarding resume") {
+                try await AlineAPI.deleteResume(id)
+                return {
+                    uploadedResumeID = nil
+                    uploadedResumeDocument = nil
+                    uploadedResumeName = nil
+                    uploadedResumeSize = nil
+                }
+            }.value
+            if !success { resumeUploadError = BackendSession.shared.failures["Remove onboarding resume"] }
+        }
+    }
 
     // Master Catalog of Roles
     let allAvailableRoles = [
@@ -85,9 +140,7 @@ public struct OnboardingFlowView: View {
                 HStack {
                     if currentStep > 1 {
                         Button {
-                            withAnimation(AlineTheme.fastSpring) {
-                                currentStep -= 1
-                            }
+                            goToStep(currentStep - 1)
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "chevron.left")
@@ -105,21 +158,8 @@ public struct OnboardingFlowView: View {
                             .frame(width: 60, height: 36)
                     }
 
+                    // No Skip: every question is answered before reaching the app
                     Spacer()
-
-                    if currentStep < 5 {
-                        Button {
-                            completeOnboarding()
-                        } label: {
-                            Text("Skip")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(AlineTheme.inkSecondary)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .alineGlassCapsule(selected: false)
-                        }
-                        .buttonStyle(.plain)
-                    }
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 10)
@@ -178,6 +218,8 @@ public struct OnboardingFlowView: View {
                     .padding(.top, 4)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                // Each step starts at its top (see goToStep), not where the previous step was scrolled to
+                .scrollPosition($stepScrollPosition)
                 // Picking 3rd or 4th year reveals the graduation year below, so bring it into view
                 .onChange(of: careerStage) { _, stage in
                     guard stage == "3rd year student" || stage == "4th year student" else { return }
@@ -209,9 +251,7 @@ public struct OnboardingFlowView: View {
                     Button {
                         guard canContinue else { return }
                         if currentStep < 5 {
-                            withAnimation(AlineTheme.fastSpring) {
-                                currentStep += 1
-                            }
+                            goToStep(currentStep + 1)
                         } else {
                             completeOnboarding()
                         }
@@ -234,34 +274,13 @@ public struct OnboardingFlowView: View {
             }
             .ignoresSafeArea(.keyboard)
         }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.pdf, .data],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    let hasAccess = url.startAccessingSecurityScopedResource()
-                    defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
-
-                    uploadedResumeName = url.lastPathComponent
-                    // The picked URL's access ends with this closure; keep a copy to read later
-                    let copy = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
-                    try? FileManager.default.removeItem(at: copy)
-                    uploadedResumeURL = (try? FileManager.default.copyItem(at: url, to: copy)) != nil ? copy : nil
-                    if let resources = try? url.resourceValues(forKeys: [.fileSizeKey]),
-                       let size = resources.fileSize {
-                        let mb = Double(size) / (1024.0 * 1024.0)
-                        uploadedResumeSize = String(format: "%.1f MB · Uploaded", mb)
-                    } else {
-                        uploadedResumeSize = "PDF · Uploaded"
-                    }
-                }
-            case .failure:
-                break
-            }
-        }
+        .disabled(isSubmitting || isHandlingResume)
+        .fileImporter(isPresented: $showFileImporter,
+                      allowedContentTypes: [.pdf, UTType(filenameExtension: "docx") ?? .data],
+                      allowsMultipleSelection: false, onCompletion: importOnboardingResume)
+        .alert("Couldn’t Update Resume", isPresented: Binding(get: { resumeUploadError != nil }, set: { if !$0 { resumeUploadError = nil } })) {
+            Button("OK", role: .cancel) { resumeUploadError = nil }
+        } message: { Text(resumeUploadError ?? "") }
     }
 
     /// Whether the current step has been answered, so Continue can move on
@@ -279,17 +298,45 @@ public struct OnboardingFlowView: View {
     }
 
     private func completeOnboarding() {
-        NotificationCenter.default.post(name: .onboardingDidComplete, object: OnboardingAnswers(
-            opportunityGoal: opportunityGoal,
-            careerStage: careerStage,
-            graduationYear: graduationYear,
-            roles: Array(selectedRoles),
-            locations: Array(selectedLocations),
-            openToAnyLocation: openToAnyLocation || selectedLocations.isEmpty,
-            resumeURL: uploadedResumeURL
-        ))
+        guard !isSubmitting && !isHandlingResume else { return }
+        isSubmitting = true
+        let anyLocation = openToAnyLocation
+        let locations = openToAnyLocation ? [] : selectedLocations.sorted()
+        let roles = selectedRoles.sorted()
+        let stage = careerStage
+        let year = Int(graduationYear)
+        let goal = opportunityGoal
+        let analysed = uploadedResumeDocument
+        let save = BackendSession.shared.write("Save onboarding") {
+            let existing = try await AlineAPI.profile()
+            var request = ProfileUpdateRequest(deviceId: DeviceIdentity.deviceID)
+            if let analysed { ResumeAnalysis.merge(analysed, into: &request, existing: existing) }
+            request.onboardingCompleted = true
+            if !navViewModel.currentUserFullName.isEmpty { request.name = navViewModel.currentUserFullName }
+            request.careerStage = stage
+            if let year { request.graduationYear = .some(year) }
+            var preferences = existing.preferences ?? PreferencesDTO()
+            preferences.preferredRoles = roles
+            preferences.preferredLocations = locations
+            preferences.isOpenToAnyLocation = anyLocation
+            preferences.experienceLevel = stage
+            preferences.opportunityTypes = goal.lowercased().contains("intern") ? [Opportunity.OpportunityType.internship.rawValue] : (goal.lowercased().contains("full") ? [Opportunity.OpportunityType.fullTime.rawValue] : [])
+            request.preferences = preferences
+            _ = try await AlineAPI.updateProfile(request)
+            return {
+                withAnimation(AlineTheme.fastSpring) {
+                    navViewModel.completeOnboarding(preferredLocations: locations, openToAnyLocation: anyLocation)
+                }
+            }
+        }
+        Task { _ = await save.value; isSubmitting = false }
+    }
+
+    /// Moves to another step, starting it at its top rather than where the last step was scrolled to
+    private func goToStep(_ step: Int) {
+        stepScrollPosition.scrollTo(edge: .top)
         withAnimation(AlineTheme.fastSpring) {
-            navViewModel.completeOnboarding()
+            currentStep = step
         }
     }
 
@@ -792,10 +839,7 @@ public struct OnboardingFlowView: View {
                             .foregroundColor(AlineTheme.inkSecondary)
 
                         Button {
-                            withAnimation(AlineTheme.fastSpring) {
-                                uploadedResumeName = nil
-                                uploadedResumeSize = nil
-                            }
+                            removeOnboardingResume()
                         } label: {
                             Text("Remove / Replace")
                                 .font(.system(size: 13, weight: .bold))

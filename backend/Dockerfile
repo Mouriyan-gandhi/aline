@@ -7,9 +7,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-# SQLite lives in /app/data (community_db.py resolves it relative to the app package). On
-# Render's free plan this disk is ephemeral: it is wiped on every restart or deploy.
-RUN mkdir -p /app/data
+# Account data and upload bytes are stored in external PostgreSQL.
+ENV SEED_DEMO_QUESTIONS=0 ALINE_AUTH_MODE=supabase
 
 EXPOSE 8080
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+

@@ -9,11 +9,9 @@ public struct MainAppView: View {
     @StateObject private var prepViewModel = InterviewPrepViewModel()
     @StateObject private var profileViewModel = ProfileViewModel()
 
-    @State private var isSplashActive: Bool
     @Environment(\.scenePhase) private var scenePhase
-    /// Onboarding's answers and resume, applied once the first backend load has finished —
-    /// applying them earlier raced that load, which could overwrite the autofilled profile
-    @State private var pendingOnboarding: OnboardingAnswers?
+    @State private var backendIsRefreshing = false
+    @State private var isSplashActive: Bool
     /// Which auth form is open from the welcome screen (nil = welcome screen itself)
     @State private var authEntry: AuthenticationView.AuthMode? = nil
 
@@ -32,6 +30,54 @@ public struct MainAppView: View {
         nav.showNotificationsSheet = showNotifications
         self._navViewModel = StateObject(wrappedValue: nav)
         self._isSplashActive = State(initialValue: showSplash)
+    }
+
+    @MainActor
+    private func refreshBackend() async {
+        guard !backendIsRefreshing else { return }
+        backendIsRefreshing = true
+        let refreshGeneration = BackendSession.shared.generation
+        defer { if refreshGeneration == BackendSession.shared.generation { backendIsRefreshing = false } }
+        await profileViewModel.loadBackend()
+        guard refreshGeneration == BackendSession.shared.generation, navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding else { return }
+        resumeViewModel.sourceProfile = profileViewModel.profile
+        resumeViewModel.sourceAchievements = profileViewModel.achievements
+        async let jobs: Void = discoverViewModel.loadBackend(profile: profileViewModel.profile, preferences: profileViewModel.preferences, achievements: profileViewModel.achievements)
+        async let community: Void = communityViewModel.loadBackend()
+        async let questions: Void = prepViewModel.loadBackend()
+        async let resumes: Void = resumeViewModel.loadBackend()
+        _ = await (jobs, community, questions, resumes)
+        await navViewModel.loadBackendNotifications()
+        await PushRegistration.shared.synchronize(alertsEnabled: profileViewModel.preferences.alertsEnabled)
+        processPendingPush()
+    }
+
+    @MainActor
+    private func processPendingPush() {
+        guard navViewModel.isAuthenticated, navViewModel.hasCompletedOnboarding,
+              let account = AuthSessionStorage.shared.read()?.user.id,
+              let route = PushRegistration.shared.takeRoute() else { return }
+        let epoch = BackendSession.shared.generation
+        Task {
+            do {
+                try await DeviceIdentity.identityContext.withValue(account) {
+                    if route["kind"] == "opportunity", let id = route["job_id"],
+                       let item = try await AlineAPI.opportunityNotifications().first(where: { $0.id == id }) {
+                        guard epoch == BackendSession.shared.generation else { return }
+                        let opportunity = Opportunity(job: item.job, match: MatchResult(score: item.matchScore, matchedSkills: item.matchedSkills, missingSkills: item.missingSkills), isLiked: false, isApplied: false, appliedAt: nil)
+                        navViewModel.currentTab = .discover
+                        navViewModel.targetOpportunity = opportunity
+                    } else if let id = route["post_id"] {
+                        let post = DiscussionPost(detail: try await AlineAPI.discussion(id))
+                        guard epoch == BackendSession.shared.generation else { return }
+                        navViewModel.currentTab = .community
+                        navViewModel.targetCommunityPost = post
+                    }
+                    if let id = route["notification_id"] { try await AlineAPI.markNotificationsRead([id]) }
+                    await navViewModel.loadBackendNotifications()
+                }
+            } catch { /* Deleted/expired items cannot open another account's content. */ }
+        }
     }
 
     public var body: some View {
@@ -72,18 +118,22 @@ public struct MainAppView: View {
                         }
                     )
                     .transition(.opacity)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                     .zIndex(5)
                 }
             } else if !navViewModel.hasCompletedOnboarding {
                 OnboardingFlowView(navViewModel: navViewModel)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading)))
                     .zIndex(4)
             } else {
                 mainTabsView
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.opacity)
                     .zIndex(1)
             }
         }
+        .backendStatus(isEnabled: !isSplashActive)
         .animation(.easeInOut(duration: 0.35), value: isSplashActive)
         .animation(.easeInOut(duration: 0.35), value: navViewModel.isAuthenticated)
         // Signing out always comes back to the welcome screen, not a half-filled form
@@ -94,9 +144,76 @@ public struct MainAppView: View {
         // so "Continue from where you left" only appears after they open a question themselves
         .onChange(of: navViewModel.hasCompletedOnboarding) { _, completed in
             if !completed { prepViewModel.clearLastVisitedSession() }
+            // Cities picked in onboarding: Discover shows jobs there first, Profile shows them in Career Preferences
+            if completed {
+                discoverViewModel.preferredLocations = PreferredLocations.saved()
+                profileViewModel.loadSavedLocations()
+            }
+        }
+        // Editing locations in Career Preferences reorders Discover too
+        .onChange(of: profileViewModel.preferences) { _, _ in
+            if navViewModel.isAuthenticated {
+                Task { await PushRegistration.shared.synchronize(alertsEnabled: profileViewModel.preferences.alertsEnabled) }
+            }
+            discoverViewModel.preferredLocations = PreferredLocations.saved()
+            if !backendIsRefreshing && navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding {
+                Task { await discoverViewModel.loadBackend(profile: profileViewModel.profile, preferences: profileViewModel.preferences, achievements: profileViewModel.achievements) }
+            }
+        }
+        .onAppear { profileViewModel.loadSavedLocations() }
+        .task { await navViewModel.restoreAuthenticatedSession() }
+        .onReceive(NotificationCenter.default.publisher(for: .remotePushRouteAvailable)) { _ in processPendingPush() }
+        .onReceive(NotificationCenter.default.publisher(for: .resumeMatchingDidChange)) { _ in
+            if navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding {
+                Task { await discoverViewModel.loadBackend(profile: profileViewModel.profile, preferences: profileViewModel.preferences, achievements: profileViewModel.achievements) }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .authSessionDidExpire)) { _ in navViewModel.signOut() }
+        .task(id: navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding) {
+            if navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding { await refreshBackend() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding {
+                Task { await refreshBackend() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .backendSessionDidReset)) { _ in
+            backendIsRefreshing = false
+            discoverViewModel.opportunities = []
+            discoverViewModel.selectedOpportunity = nil
+            resumeViewModel.sourceProfile = .empty
+            resumeViewModel.sourceAchievements = []
+            resumeViewModel.resumes = []
+            resumeViewModel.activeResume = .blank()
+            resumeViewModel.cancelAIWork()
+            resumeViewModel.sessionChatMessages = []
+            communityViewModel.posts = []
+            communityViewModel.companies = []
+            prepViewModel.questions = []
+            prepViewModel.generatedSolutions = [:]
+            prepViewModel.aiError = nil
+            prepViewModel.isGeneratingAISolution = [:]
+            prepViewModel.clearLastVisitedSession()
+            profileViewModel.profile = .empty
+            profileViewModel.preferences = .empty
+            profileViewModel.achievements = []
+            navViewModel.targetOpportunity = nil
+            navViewModel.targetCommunityPost = nil
+            navViewModel.targetInterviewOpportunity = nil
+            navViewModel.communityNotifications = []
+            navViewModel.readNotificationIDs = []
+            navViewModel.opportunityNotifications = []
         }
         .animation(.easeInOut(duration: 0.35), value: navViewModel.hasCompletedOnboarding)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        // Haptics for the moments that matter, wherever they happen (sheets included)
+        .sensoryFeedback(.impact(weight: .light), trigger: discoverViewModel.likeFeedback)
+        .sensoryFeedback(.success, trigger: discoverViewModel.appliedFeedback)
+        .sensoryFeedback(.success, trigger: resumeViewModel.successFeedback)
+        .sensoryFeedback(.success, trigger: navViewModel.successFeedback)
+        .sensoryFeedback(.impact(weight: .medium), trigger: communityViewModel.upvoteFeedback)
+        .sensoryFeedback(.impact(weight: .medium), trigger: prepViewModel.upvoteFeedback)
+        // The keyboard is ignored per screen above, not here: the sign-up / sign-in form has to
+        // scroll its password fields above the keyboard, or you'd type into fields you can't see
         .sheet(isPresented: $navViewModel.showNotificationsSheet) {
             NotificationsSheetView(
                 navViewModel: navViewModel,
@@ -106,48 +223,14 @@ public struct MainAppView: View {
         }
         .onAppear {
             profileViewModel.syncWithStoredUser()
-            // Local references, so the stored closure can hold them weakly
-            let (resumeVM, navVM, discoverVM, profileVM) = (resumeViewModel, navViewModel, discoverViewModel, profileViewModel)
-            profileViewModel.onProfileUpdated = { [weak resumeVM, weak navVM, weak discoverVM, weak profileVM] updatedProfile in
-                guard let profileViewModel = profileVM else { return }
-                let (resumeViewModel, navViewModel, discoverViewModel) = (resumeVM, navVM, discoverVM)
-                if !updatedProfile.name.isEmpty {
-                    navViewModel?.currentUserFullName = updatedProfile.name
+            profileViewModel.onProfileUpdated = { updatedProfile in
+                navViewModel.currentUserFullName = updatedProfile.name
+                resumeViewModel.syncWithProfile(updatedProfile, achievements: profileViewModel.achievements)
+                if navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding {
+                    Task { await discoverViewModel.loadBackend(profile: updatedProfile, preferences: profileViewModel.preferences, achievements: profileViewModel.achievements) }
                 }
-                resumeViewModel?.syncWithProfile(updatedProfile, achievements: profileViewModel.achievements)
-                discoverViewModel?.updateMatching(
-                    profile: updatedProfile, achievements: profileViewModel.achievements, preferences: profileViewModel.preferences
-                )
             }
             resumeViewModel.syncWithProfile(profileViewModel.profile, achievements: profileViewModel.achievements)
-            discoverViewModel.updateMatching(
-                profile: profileViewModel.profile, achievements: profileViewModel.achievements, preferences: profileViewModel.preferences
-            )
-        }
-        // Signed in and onboarded: load everything from the backend
-        .task(id: navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding) {
-            guard navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding else { return }
-            await loadFromBackend()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { JobAlerts.scheduleBackgroundRefresh() }
-            guard phase == .active, navViewModel.isAuthenticated, navViewModel.hasCompletedOnboarding else { return }
-            Task { await loadFromBackend() }
-        }
-        // A tapped Opportunity Alert opens its job
-        .onReceive(NotificationCenter.default.publisher(for: JobAlerts.openJobNotification)) { notif in
-            guard let jobId = notif.object as? String,
-                  let opp = discoverViewModel.opportunities.first(where: { $0.id == jobId }) else { return }
-            navViewModel.currentTab = .discover
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { navViewModel.targetOpportunity = opp }
-        }
-        .onReceive(discoverViewModel.$opportunities) { _ in
-            navViewModel.updateUnreadCount(opportunityIDs: discoverViewModel.newMatchingOpportunities.map(\.id))
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .onboardingDidComplete)) { notif in
-            if let answers = notif.object as? OnboardingAnswers {
-                pendingOnboarding = answers
-            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .userProfileDidUpdate)) { notif in
             if let updated = notif.object as? UserProfile {
@@ -157,28 +240,6 @@ public struct MainAppView: View {
                 }
             }
         }
-    }
-
-    private func loadFromBackend() async {
-        discoverViewModel.refresh()
-        async let profile: Void = profileViewModel.load()
-        async let community: Void = communityViewModel.load()
-        async let resumes: Void = resumeViewModel.load()
-        async let questions: Void = prepViewModel.load()
-        _ = await (profile, community, resumes, questions)
-        resumeViewModel.syncWithProfile(profileViewModel.profile, achievements: profileViewModel.achievements)
-        // Just finished onboarding: preferences and career stage, then the uploaded resume
-        // becomes both a resume and the profile's content
-        if let answers = pendingOnboarding {
-            pendingOnboarding = nil
-            profileViewModel.applyOnboarding(answers)
-            if let resumeURL = answers.resumeURL {
-                resumeViewModel.importResume(from: resumeURL) { understood in
-                    profileViewModel.autofill(from: understood)
-                }
-            }
-        }
-        await navViewModel.refreshNotifications(opportunityIDs: discoverViewModel.newMatchingOpportunities.map(\.id))
     }
 
     @ViewBuilder
@@ -292,7 +353,7 @@ public struct NotificationsSheetView: View {
                     if navViewModel.unreadNotificationsCount > 0 {
                         Button {
                             withAnimation(AlineTheme.fastSpring) {
-                                navViewModel.unreadNotificationsCount = 0
+                                navViewModel.markAllNotificationsRead()
                             }
                         } label: {
                             Text("Mark all read")
@@ -324,10 +385,10 @@ public struct NotificationsSheetView: View {
                         if navViewModel.unreadNotificationsCount > 0 {
                             Text("\(navViewModel.unreadNotificationsCount) New")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(AlineTheme.accentHeart))
+                                .foregroundColor(Color(red: 0.65, green: 0.18, blue: 0.20))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color(red: 0.97, green: 0.85, blue: 0.85)))
                         }
                     }
 
@@ -371,10 +432,8 @@ public struct NotificationsSheetView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 14) {
                         if selectedFilter == .opportunities {
-                            // OPPORTUNITY NOTIFICATIONS (same card as Discover's Explore More, plus a View button)
-                            // New jobs from the last few days that match the profile well
-                            ForEach(discoverViewModel.newMatchingOpportunities) { opp in
-                                opportunityNotificationCard(oppId: opp.id, companyName: opp.companyName, time: opp.recency, isUnread: true)
+                            ForEach(navViewModel.opportunityNotifications) { item in
+                                opportunityNotificationCard(item)
                             }
                         } else {
                             // COMMUNITY NOTIFICATIONS (compact cards styled like the Community feed posts)
@@ -396,6 +455,7 @@ public struct NotificationsSheetView: View {
         }
         .onAppear {
             selectedFilter = navViewModel.notificationsInitialCategory
+            Task { await navViewModel.loadBackendNotifications() }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -436,21 +496,14 @@ public struct NotificationsSheetView: View {
 
     // MARK: - Opportunity Notification Card (Explore More card + View button)
     @ViewBuilder
-    private func opportunityNotificationCard(
-        oppId: String,
-        companyName: String,
-        time: String,
-        isUnread: Bool
-    ) -> some View {
-        if let targetOpp = discoverViewModel.opportunities.first(where: { $0.id == oppId }) {
-            opportunityNotificationCard(targetOpp, oppId: oppId, time: time, isUnread: isUnread)
-        }
-    }
-
-    @ViewBuilder
-    private func opportunityNotificationCard(_ targetOpp: Opportunity, oppId: String, time: String, isUnread: Bool) -> some View {
+    private func opportunityNotificationCard(_ item: OpportunityNoticeDTO) -> some View {
+        let oppId = item.id
+        let time = RelativeTime.shortLabel(isoString: item.createdAt)
+        let isUnread = !item.isRead
+        let targetOpp = discoverViewModel.opportunities.first(where: { $0.id == item.job.id })
+            ?? Opportunity(job: item.job, match: MatchResult(score: item.matchScore, matchedSkills: item.matchedSkills, missingSkills: item.missingSkills), isLiked: false, isApplied: false, appliedAt: nil)
         let showsUnreadDot = navViewModel.isNotificationUnread(oppId, initiallyUnread: isUnread)
-        let shortLocation = targetOpp.displayLocation
+        let shortLocation = targetOpp.location.components(separatedBy: ",").first ?? targetOpp.location
 
         VStack(alignment: .leading, spacing: 12) {
             // Row 1: company (logo + name + unread dot) on the left, match score on the right
@@ -464,7 +517,7 @@ public struct NotificationsSheetView: View {
 
                 if showsUnreadDot {
                     Circle()
-                        .fill(AlineTheme.accentHeart)
+                        .fill(Color(red: 0.65, green: 0.18, blue: 0.20))
                         .frame(width: 8, height: 8)
                 }
 
@@ -537,13 +590,8 @@ public struct NotificationsSheetView: View {
     @ViewBuilder
     private func communityNotificationCard(_ item: CommunityNotificationItem) -> some View {
         if let targetPost = communityViewModel.posts.first(where: { $0.id == item.postId }) {
-            communityNotificationCard(item, targetPost: targetPost)
-        }
-    }
-
-    @ViewBuilder
-    private func communityNotificationCard(_ item: CommunityNotificationItem, targetPost: DiscussionPost) -> some View {
-        let actorAvatar = item.actorAvatar ?? targetPost.resolvedAvatar
+        let actorAvatar = communityViewModel.posts.first(where: { $0.authorName == item.actor })?.resolvedAvatar
+            ?? targetPost.resolvedAvatar
         let showsUnreadDot = navViewModel.isNotificationUnread(item.id, initiallyUnread: item.isUnread)
         let snippet = item.snippet.isEmpty ? targetPost.excerpt : item.snippet
 
@@ -585,7 +633,7 @@ public struct NotificationsSheetView: View {
 
                 if showsUnreadDot {
                     Circle()
-                        .fill(AlineTheme.accentHeart)
+                        .fill(Color(red: 0.65, green: 0.18, blue: 0.20))
                         .frame(width: 8, height: 8)
                 }
             }
@@ -617,6 +665,7 @@ public struct NotificationsSheetView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             openCommunityPost(targetPost, notificationID: item.id, isUnread: item.isUnread)
+        }
         }
     }
 
@@ -724,25 +773,71 @@ struct CommunityNotificationItem: Identifiable {
     let time: String
     let isUnread: Bool
 
-    /// Avatar of whoever acted, from the backend
-    var actorAvatar: String? = nil
-}
-
-extension CommunityNotificationItem {
-    init(dto: NotificationDTO) {
-        let kind: Kind
-        switch dto.kind {
-        case "replied_to_comment": kind = .repliedToComment
-        case "liked_comment": kind = .likedComment
-        case "liked_post": kind = .likedPost
-        case "new_post": kind = .newPost
-        default: kind = .commentedOnPost
-        }
-        self.init(
-            id: dto.id, kind: kind, actor: dto.actor, postId: dto.postId, snippet: dto.snippet,
-            time: RelativeTime.shortLabel(isoString: dto.createdAt), isUnread: true, actorAvatar: dto.actorAvatar
+    static let samples: [CommunityNotificationItem] = [
+        CommunityNotificationItem(
+            id: "notif-com-12-1",
+            kind: .commentedOnPost,
+            actor: "pixel_Corgi",
+            postId: "post-12",
+            snippet: "Block 45 minutes right after your last class and only do one pattern per week. Consistency beats volume.",
+            time: "20m ago",
+            isUnread: true
+        ),
+        CommunityNotificationItem(
+            id: "notif-like-com-2",
+            kind: .likedComment,
+            actor: "algo_Panda",
+            postId: "post-1",
+            snippet: "Did you need to write full syntactically compilable code or was pseudo-code acceptable initially?",
+            time: "1h ago",
+            isUnread: true
+        ),
+        CommunityNotificationItem(
+            id: "notif-reply-com-2",
+            kind: .repliedToComment,
+            actor: "rc_Falcon",
+            postId: "post-1",
+            snippet: "Pseudo-code was fine for the first pass, but they asked me to turn the core loop into real code before time ran out.",
+            time: "2h ago",
+            isUnread: false
+        ),
+        CommunityNotificationItem(
+            id: "notif-com-12-2",
+            kind: .commentedOnPost,
+            actor: "stripe_Hacker",
+            postId: "post-12",
+            snippet: "Skip contests during exam weeks and revise old problems instead. It keeps the streak without the stress.",
+            time: "3h ago",
+            isUnread: false
+        ),
+        CommunityNotificationItem(
+            id: "notif-like-post-12",
+            kind: .likedPost,
+            actor: "swift_Otter",
+            postId: "post-12",
+            snippet: "",
+            time: "5h ago",
+            isUnread: false
+        ),
+        CommunityNotificationItem(
+            id: "notif-post-4",
+            kind: .newPost,
+            actor: "algo_Panda",
+            postId: "post-4",
+            snippet: "",
+            time: "1d ago",
+            isUnread: false
+        ),
+        CommunityNotificationItem(
+            id: "notif-post-6",
+            kind: .newPost,
+            actor: "cyber_Penguin",
+            postId: "post-6",
+            snippet: "",
+            time: "2d ago",
+            isUnread: false
         )
-    }
+    ]
 }
 
 // MARK: - Community Notification Filter (All, or just likes / comments & replies / new posts)

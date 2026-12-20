@@ -5,6 +5,7 @@ multipart, so no extra dependency (python-multipart) is needed for one small upl
 """
 import base64
 import binascii
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
@@ -25,7 +26,9 @@ class UploadFileRequest(BaseModel):
 
 
 @router.put("/{file_id}")
-async def upload(file_id: str, request: UploadFileRequest) -> dict:
+def upload(file_id: str, request: UploadFileRequest) -> dict:
+    if any(ord(character) < 32 or ord(character) == 127 for character in request.filename):
+        raise HTTPException(400, "Invalid attachment filename")
     if request.content_type not in ALLOWED_TYPES:
         raise HTTPException(415, f"Unsupported file type. Allowed: {sorted(ALLOWED_TYPES)}")
     try:
@@ -40,19 +43,20 @@ async def upload(file_id: str, request: UploadFileRequest) -> dict:
 
 
 @router.get("/{file_id}")
-async def download(file_id: str, device_id: str) -> Response:
+def download(file_id: str, device_id: str) -> Response:
     user = get_or_create_user(device_id)
     row = get_file(user["id"], file_id)
     if row is None:
         raise HTTPException(404, "File not found")
     return Response(
         content=row["data"], media_type=row["content_type"],
-        headers={"Content-Disposition": f'inline; filename="{row["filename"]}"'},
+        headers={"Content-Disposition": "inline; filename*=UTF-8\'\'" + quote(row["filename"], safe=""), "Cache-Control": "no-store"},
     )
 
 
 @router.delete("/{file_id}")
-async def remove(file_id: str, device_id: str) -> dict:
+def remove(file_id: str, device_id: str) -> dict:
     user = get_or_create_user(device_id)
     delete_file(user["id"], file_id)
     return {"deleted": True}
+

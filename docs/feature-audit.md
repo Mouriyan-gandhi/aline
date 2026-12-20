@@ -1,0 +1,27 @@
+# Current functional audit
+
+| Area | Implemented behavior | Evidence / remaining check |
+|---|---|---|
+| Auth | Supabase email/password, refresh, Keychain, bearer ownership | Signup/onboarding and latest launch user-confirmed; live API exercised |
+| Google / Apple | Browser Google and native Apple code | Provider setup/signing pending |
+| Recovery | Six-digit email recovery code flow, readiness gate | SMTP/templates delivery pending |
+| Onboarding resume | PDF/DOCX facts, empty profile merge, matching | HK: 1 education, 1 experience, 4 projects, 32 skills; arbitrary layout remains best effort |
+| OCR | Vision recognition, clear error on failure | Actual CLI OCR unavailable; device check pending |
+| Jobs | Live feed, scoring, preferences, likes/applied/dismissals, master-resume facts | Contract and live matching tests; Full Time filter corrected |
+| Resume editor | Imported/legacy analysis, separate tailoring copy, atomic master selection | Swift/HTTP/Postgres checks; user review required |
+| AI optimization | On-device model calls, review/Apply, stale/cancel/factual guards | Injected tests pass; actual generation error 1008 in CLI, device check pending |
+| PDF/templates | Real facts, no invented empty-section data, actual export | Export smoke and three actual print-template fixture checks pass |
+| Community/interviews | CRUD/actions, saved fields, attachments, server-backed questions | Existing contracts; newest screens still need interactive review |
+| Notifications | Durable reads, real new-match opportunity feed/baseline/deduplication | Local/Postgres/live checks; APNs gated off pending setup |
+| Account deletion | Durable intent, Auth delete, app-data cleanup/retry, stale-account guard | Local/Postgres fault tests and live disposable-account check |
+| Deployment | Private PostgreSQL persistence, exact original bytes, Render Free | Live update 2f00e6d; initial migration/redeploy persistence verified |
+
+Validation: 20 local backend tests passed; six isolated PostgreSQL tests passed; eight Swift smoke suites passed; native services/models/viewmodels typecheck. Latest full Xcode build and launch confirmed by the user. This is not an assertion of complete interactive, accessibility, visual or real provider/device acceptance testing. Decorative project GitHub labels are still presentation elements; the resume model does not provide a project repository URL editor.
+
+The latest live acceptance result is recorded in Render-deployment.md. Setup and remaining device tests: Remaining-service-setup.md.
+
+
+Certificate autofill update: local PDF/image extraction now fills supported title/issuer/issue-date/credential URL fields in the existing editor, with protected edits and explicit Save. Focused real text-PDF tests pass; actual Vision OCR and newest full Xcode build remain device/user acceptance checks. See Certificate-extraction.md.
+
+
+Company identity update: original logos cover 420/422 registry companies; Silicon Labs (permission hold), Falcon (identity hold) and unknown names use a neutral building symbol. Generated monograms are removed. Card layout is preserved. Source audit and validation limits: see Company-badges.md.

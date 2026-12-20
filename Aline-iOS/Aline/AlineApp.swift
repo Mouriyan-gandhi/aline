@@ -1,14 +1,8 @@
 import SwiftUI
-import UserNotifications
 
 @main
 struct AlineApp: App {
-    init() {
-        // Opportunity Alerts: background job checks and tap-to-open (see JobAlerts)
-        JobAlerts.registerBackgroundRefresh()
-        UNUserNotificationCenter.current().delegate = JobAlertNotificationDelegate.shared
-    }
-
+    @UIApplicationDelegateAdaptor(AlinePushDelegate.self) private var pushDelegate
     var body: some Scene {
         WindowGroup {
             MainAppView()

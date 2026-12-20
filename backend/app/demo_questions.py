@@ -153,7 +153,7 @@ QUESTIONS = [
 
 
 def seed_demo_questions() -> int:
-    if os.environ.get("SEED_DEMO_QUESTIONS", "1") == "0":
+    if os.environ.get("SEED_DEMO_QUESTIONS", "0") == "0":
         return 0
     user = get_or_create_user(DEMO_DEVICE_ID)
     with _connection() as conn:
@@ -182,3 +182,4 @@ def remove_demo_questions() -> None:
             conn.execute("DELETE FROM question_upvotes WHERE question_id = ?", (question_id,))
             conn.execute("DELETE FROM question_saves WHERE question_id = ?", (question_id,))
         conn.execute("DELETE FROM interview_questions WHERE user_id = ?", (user["id"],))
+

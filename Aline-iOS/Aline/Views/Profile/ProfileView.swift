@@ -79,13 +79,9 @@ public struct ProfileView: View {
                                 icon: "bell.badge.fill",
                                 iconColor: Color.black.opacity(0.06),
                                 title: "Opportunity Alerts",
-                                subtitle: viewModel.preferences.alertsEnabled ? "Enabled (Push Active)" : "Disabled",
+                                subtitle: viewModel.preferences.alertsEnabled ? "Enabled" : "Disabled",
                                 toggle: $viewModel.preferences.alertsEnabled
                             ) {}
-                            .onChange(of: viewModel.preferences.alertsEnabled) { oldValue, enabled in
-                                // Saves the toggle and asks for notification permission (see JobAlerts)
-                                if oldValue != enabled { viewModel.setJobAlerts(enabled) }
-                            }
 
                             ProfileMenuRow(
                                 icon: "questionmark.circle.fill",
@@ -809,8 +805,6 @@ struct MyCommentsView: View {
         .navigationDestination(item: $selectedPost) { post in
             DiscussionDetailView(post: post, viewModel: communityViewModel)
         }
-        // Comments live inside each thread, which the feed doesn't carry
-        .task { await communityViewModel.loadAllComments() }
     }
 }
 
@@ -919,7 +913,8 @@ struct ProfileCollapsibleHeader: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(AlineTheme.inkPrimary)
-                    .rotationEffect(.degrees(isExpanded ? 0 : -90))
+                    // Points down to open the section, up to close it
+                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     .frame(width: 32, height: 32)
                     .contentShape(Circle())
             }
@@ -1135,12 +1130,10 @@ struct ProfileEntryCard: View {
                     Text(title)
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(AlineTheme.inkPrimary)
-                        .lineLimit(2)
                     if !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(AlineTheme.inkSecondary)
-                            .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
@@ -1155,20 +1148,14 @@ struct ProfileEntryCard: View {
                     .background(Capsule().fill(Color.black.opacity(0.05)))
             }
 
-            // A preview: two points, two lines each — the full entry opens on tap
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(bullets.prefix(2).enumerated()), id: \.offset) { _, bullet in
+                ForEach(Array(bullets.enumerated()), id: \.offset) { _, bullet in
                     HStack(alignment: .top, spacing: 8) {
                         Text("•")
-                        Text(bullet).lineSpacing(2).lineLimit(2)
+                        Text(bullet).lineSpacing(2)
                     }
                     .font(.system(size: 13))
                     .foregroundColor(AlineTheme.inkPrimary.opacity(0.85))
-                }
-                if bullets.count > 2 {
-                    Text("+\(bullets.count - 2) more")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(AlineTheme.inkSecondary)
                 }
             }
         }
@@ -1280,10 +1267,13 @@ struct ProfileSheetScaffold<Content: View>: View {
     var canSave: Bool = true
     /// Shown if Save is tapped before the required field is filled
     var requiredHint: String = "Add a title to save."
-    let onSave: () -> Void
+    let onSave: () async -> Bool
     @ViewBuilder let content: () -> Content
     @Environment(\.dismiss) private var dismiss
     @State private var showRequiredHint = false
+    @State private var isSaving = false
+    /// Bumped each time Save is tapped with a required field missing, for the error haptic
+    @State private var requiredFeedback: Int = 0
 
     var body: some View {
         ZStack {
@@ -1296,24 +1286,32 @@ struct ProfileSheetScaffold<Content: View>: View {
                         .foregroundColor(AlineTheme.inkPrimary)
 
                     HStack {
-                        ProfileCircleButton(icon: "xmark") { dismiss() }
+                        ProfileCircleButton(icon: "xmark") { dismiss() }.disabled(isSaving)
                         Spacer()
                         // Always the same black Save as every other sheet (a disabled glass button turned grey-olive);
                         // tapping it too early explains what's missing instead
                         Button {
                             guard canSave else {
                                 withAnimation(AlineTheme.fastSpring) { showRequiredHint = true }
+                                requiredFeedback += 1
                                 return
                             }
-                            onSave()
-                            dismiss()
+                            guard !isSaving else { return }
+                            isSaving = true
+                            Task {
+                                let saved = await onSave()
+                                isSaving = false
+                                if saved { dismiss() }
+                            }
                         } label: {
                             Text(saveTitle)
                                 .font(.system(size: 14, weight: .bold))
                                 .padding(.horizontal, 6)
                                 .frame(height: 28)
+                                .sensoryFeedback(.error, trigger: requiredFeedback)
                         }
                         .alineGlassProminentButton()
+                        .disabled(isSaving)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -1332,7 +1330,7 @@ struct ProfileSheetScaffold<Content: View>: View {
                     VStack(alignment: .leading, spacing: 16) {
                         content()
                     }
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .disabled(isSaving)
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
                     .padding(.bottom, 40)
@@ -1340,6 +1338,8 @@ struct ProfileSheetScaffold<Content: View>: View {
                 .scrollDismissesKeyboard(.interactively)
             }
         }
+        .interactiveDismissDisabled(isSaving)
+        .backendStatus()
         .presentationDragIndicator(.visible)
     }
 }
@@ -1367,9 +1367,6 @@ struct ProfileField: View {
 .alineKeyboardDismissal(.done)
                 }
             }
-            // Take the width offered, never the text's own length: a long imported value
-            // (e.g. a whole table row from a resume) otherwise widened the entire sheet past the screen
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .font(.alineBody)
             .foregroundColor(AlineTheme.inkPrimary)
             .keyboardType(isURL ? .URL : .default)
@@ -1635,8 +1632,9 @@ struct EditProfileSheet: View {
             canSave: !draft.name.trimmingCharacters(in: .whitespaces).isEmpty,
             requiredHint: "Add your name to save."
         ) {
-            viewModel.updateProfile(draft)
-            navViewModel?.currentUserFullName = draft.name
+            let saved = await viewModel.updateProfile(draft).value
+            if saved { navViewModel?.currentUserFullName = draft.name }
+            return saved
         } content: {
             resumeImportCard
 
@@ -1828,30 +1826,40 @@ extension EditProfileSheet {
             : "Added \(addedSkills) skills, \(addedExperiences) experiences, \(addedProjects) projects. Tap Save to keep them."
     }
 
-    /// Reads an uploaded PDF into the draft — skills, experience and projects — without
-    /// overwriting what the user already entered (on-device model when available, heuristics otherwise).
+    /// Best-effort read of an uploaded PDF. Full parsing (experience, projects) needs the backend.
     func importUploadedResume(_ url: URL) {
         let hasAccess = url.startAccessingSecurityScopedResource()
-        let text = PDFTextExtractor.extractText(from: url)
-        if hasAccess { url.stopAccessingSecurityScopedResource() }
+        defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
 
-        guard let text, !text.isEmpty else {
+        guard let text = PDFDocument(url: url)?.string, !text.isEmpty else {
             importMessage = "We couldn't read that file. Try another PDF or add details manually."
             return
         }
-        importMessage = "Reading your resume…"
-        Task {
-            let understood = await ResumeUnderstanding.understand(text)
-            // Identity fields (name, degree, institution, year, links, location, bio) only where the form is still empty
-            var identity = draft
-            identity.mergeEmptyFields(from: understood, includeEntries: false)
-            draft = identity
-            importAlineResume(ResumeDocument(parsed: understood.resume, fileName: url.lastPathComponent, fileSize: nil))
-            let added = viewModel.addAchievements(understood.achievements)
-            if added > 0, let message = importMessage {
-                importMessage = message + " \(added) achievement\(added == 1 ? "" : "s") added to your gallery."
-            }
+
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let headerIndex = lines.firstIndex(where: { $0.lowercased().hasPrefix("skills") }) else {
+            importMessage = "We couldn't find a skills section. Add details manually or use an Aline resume."
+            return
         }
+
+        var raw = lines[headerIndex].drop { $0 != ":" }.dropFirst().description
+        for line in lines.dropFirst(headerIndex + 1) {
+            if line.isEmpty { break }
+            raw += "," + line
+        }
+        let found = raw
+            .components(separatedBy: CharacterSet(charactersIn: ",•|·\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.count < 30 }
+
+        var added = 0
+        for skill in found where !draft.skills.contains(where: { $0.caseInsensitiveCompare(skill) == .orderedSame }) {
+            draft.skills.append(skill)
+            added += 1
+        }
+        importMessage = added == 0
+            ? "No new skills found in that resume."
+            : "Added \(added) skills. Experience and projects aren't read from uploads yet."
     }
 }
 
@@ -1876,6 +1884,7 @@ struct ExperienceEditorSheet: View {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             onSave(cleaned)
+            return true
         } content: {
             ProfileCard {
                 ProfileField(title: "Role", text: $draft.title, placeholder: "e.g. Software Engineering Intern")
@@ -1911,6 +1920,7 @@ struct ProjectEditorSheet: View {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             onSave(cleaned)
+            return true
         } content: {
             ProfileCard {
                 ProfileField(title: "Project Name", text: $draft.title, placeholder: "e.g. Aline Career Experience")
@@ -1936,7 +1946,7 @@ public struct CareerPreferencesSheet: View {
 
     public var body: some View {
         ProfileSheetScaffold(title: "Career Preferences") {
-            viewModel.updatePreferences(draft)
+            await viewModel.updatePreferences(draft).value
         } content: {
             ProfileTagEditor(title: "Preferred Roles", items: $draft.preferredRoles, placeholder: "Add a role")
             ProfileTagEditor(title: "Preferred Companies", items: $draft.preferredCompanies, placeholder: "Add a company")
@@ -1989,15 +1999,6 @@ public struct CareerPreferencesSheet: View {
         } else {
             array.append(value)
         }
-    }
-}
-
-// MARK: - Achievement File Styling (monochrome, no icons)
-fileprivate extension AchievementItem {
-    /// Short file-type label shown instead of an icon (e.g. "PDF"); falls back to the folder's initial.
-    var fileLabel: String {
-        let ext = (attachmentName as NSString?)?.pathExtension ?? ""
-        return ext.isEmpty ? String(category.rawValue.prefix(1)) : ext.uppercased()
     }
 }
 
@@ -2076,7 +2077,7 @@ public struct AchievementGalleryView: View {
                     Text("Recents")
                         .font(.alineTitleMedium)
                         .foregroundColor(AlineTheme.inkPrimary)
-                    AchievementFileList(items: recents)
+                    AchievementFileList(items: recents, holderName: viewModel.profile.name)
                 }
             }
         }
@@ -2113,7 +2114,7 @@ public struct AchievementGalleryView: View {
                     .foregroundColor(AlineTheme.inkSecondary)
                     .padding(.top, 8)
             } else {
-                AchievementFileList(items: searchResults)
+                AchievementFileList(items: searchResults, holderName: viewModel.profile.name)
             }
         }
     }
@@ -2145,6 +2146,8 @@ struct AchievementFolderTile: View {
 /// Files-app style list: rows separated by hairlines inside one white container.
 struct AchievementFileList: View {
     let items: [AchievementItem]
+    /// Name written on the certificate previews (the profile's name)
+    var holderName: String = ""
     var onEdit: ((AchievementItem) -> Void)? = nil
     var onDelete: ((AchievementItem) -> Void)? = nil
 
@@ -2152,7 +2155,7 @@ struct AchievementFileList: View {
         VStack(spacing: 0) {
             ForEach(items) { item in
                 NavigationLink(value: ProfileRoute.achievement(item.id)) {
-                    AchievementFileRow(item: item)
+                    AchievementFileRow(item: item, holderName: holderName)
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
@@ -2165,7 +2168,7 @@ struct AchievementFileList: View {
                 }
 
                 if item.id != items.last?.id {
-                    Divider().padding(.leading, 76)
+                    Divider().padding(.leading, 90)
                 }
             }
         }
@@ -2175,10 +2178,17 @@ struct AchievementFileList: View {
 
 struct AchievementFileRow: View {
     let item: AchievementItem
+    var holderName: String = ""
 
     var body: some View {
         HStack(spacing: 14) {
-            AchievementFileIcon(item: item, size: 46)
+            // A small preview of the certificate instead of a "PDF" label
+            Image(systemName: "doc.richtext")
+                .font(.system(size: 24))
+                .foregroundColor(AlineTheme.inkSecondary)
+                .frame(width: 62, height: 45)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title)
@@ -2203,19 +2213,78 @@ struct AchievementFileRow: View {
     }
 }
 
-struct AchievementFileIcon: View {
-    let item: AchievementItem
-    var size: CGFloat = 46
+// MARK: - Certificate preview
+/// The sample certificate (for every achievement for now) with the profile's name written where the
+/// recipient's name goes. The artwork has a blank name line; the name is drawn over it so it always matches.
+/// Original uploaded bytes occupy the existing certificate card and open in the native viewer.
+private struct AchievementAttachmentPreview: View {
+    let achievementID: String
+    let filename: String?
+    @State private var fileURL: URL?
+    @State private var openedURL: URL?
+    @State private var thumbnail: UIImage?
+    @State private var isLoading = false
+    @State private var failure: String?
+    @State private var showFailure = false
+    @State private var isVisible = false
 
+    private func cleanup() {
+        if let url = fileURL { AttachmentStore.removePreview(url) }
+        fileURL = nil
+        thumbnail = nil
+    }
+    private func load() async {
+        guard let filename, !isLoading else { return }
+        cleanup()
+        isLoading = true
+        failure = nil
+        let generation = BackendSession.shared.generation
+        let identity = DeviceIdentity.deviceID
+        defer { isLoading = false }
+        do {
+            let url = try await DeviceIdentity.identityContext.withValue(identity) { try await AttachmentStore.previewFile(id: achievementID, filename: filename) }
+            guard !Task.isCancelled, generation == BackendSession.shared.generation else { AttachmentStore.removePreview(url); return }
+            fileURL = url
+            if let pdf = PDFDocument(url: url), let page = pdf.page(at: 0) {
+                thumbnail = page.thumbnail(of: CGSize(width: 900, height: 650), for: .mediaBox)
+            } else if let data = try? Data(contentsOf: url) { thumbnail = UIImage(data: data) }
+        } catch {
+            if generation == BackendSession.shared.generation, !Task.isCancelled {
+                failure = "The attachment couldn’t be loaded. Check that the backend is running and try again."
+            }
+        }
+    }
     var body: some View {
-        Text(item.fileLabel)
-            .font(.system(size: size * 0.28, weight: .heavy))
-            .foregroundColor(AlineTheme.inkPrimary)
-            .frame(width: size, height: size)
-            .background(
-                RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                    .fill(Color.black.opacity(0.06))
-            )
+        GeometryReader { geometry in
+            Group {
+                if let thumbnail {
+                    Image(uiImage: thumbnail).resizable().scaledToFit()
+                } else if isLoading {
+                    ProgressView().tint(AlineTheme.inkPrimary)
+                } else {
+                    Image(systemName: "doc").font(.system(size: 42)).foregroundColor(AlineTheme.inkSecondary)
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .background(Color.white)
+        }
+        .aspectRatio(1672.0 / 1214.0, contentMode: .fit)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if let fileURL { openedURL = fileURL }
+            else if failure != nil { showFailure = true }
+        }
+        .accessibilityLabel(filename == nil ? "No attachment" : "Open attachment")
+        .task(id: achievementID + "|" + (filename ?? "")) { await load() }
+        .quickLookPreview($openedURL)
+        .alert("Couldn’t Open Attachment", isPresented: $showFailure) {
+            Button("Try Again") { Task { await load() } }
+            Button("Cancel", role: .cancel) { }
+        } message: { Text(failure ?? "The attachment is unavailable.") }
+        .onAppear { isVisible = true }
+        .onDisappear { isVisible = false; if openedURL == nil { cleanup() } }
+        .onChange(of: openedURL) { _, url in if url == nil && !isVisible { cleanup() } }
+        .onReceive(NotificationCenter.default.publisher(for: .backendSessionDidReset)) { _ in openedURL = nil; cleanup() }
     }
 }
 
@@ -2276,6 +2345,7 @@ public struct AchievementFolderView: View {
                     } else {
                         AchievementFileList(
                             items: items,
+                            holderName: viewModel.profile.name,
                             onEdit: { editingItem = $0 },
                             onDelete: { item in
                                 withAnimation(AlineTheme.fastSpring) {
@@ -2308,8 +2378,6 @@ public struct AchievementDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editingItem: AchievementItem?
     @State private var showingDeleteConfirm: Bool = false
-    /// The attachment being shown in Quick Look
-    @State private var previewURL: URL?
 
     private var item: AchievementItem? {
         viewModel.achievements.first { $0.id == achievementId }
@@ -2341,23 +2409,17 @@ public struct AchievementDetailView: View {
                             .alineGlassCircleButton()
                         }
 
-                        // File preview
-                        VStack(spacing: 14) {
-                            // The certificate itself; tap to open it full screen
-                            AttachmentThumbnail(item: item)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    // Opens the attached file (downloaded from the backend if needed)
-                                    guard let name = item.attachmentName else { return }
-                                    Task { previewURL = await AttachmentStore.localURL(forAchievement: item.id, filename: name) }
-                                }
-                                .quickLookPreview($previewURL)
+                        // The certificate itself, with the profile's name on it
+                        VStack(spacing: 12) {
+                            AchievementAttachmentPreview(achievementID: item.id, filename: item.attachmentName)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 4)
                             Text(item.attachmentName ?? "No attachment")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(AlineTheme.inkSecondary)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
+                        .padding(14)
                         .profileCardBackground(radius: 28)
 
                         VStack(alignment: .leading, spacing: 6) {
@@ -2408,8 +2470,7 @@ public struct AchievementDetailView: View {
         }
         .confirmationDialog("Delete this achievement?", isPresented: $showingDeleteConfirm, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
-                viewModel.deleteAchievement(id: achievementId)
-                dismiss()
+                Task { if await viewModel.deleteAchievement(id: achievementId).value { dismiss() } }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -2459,12 +2520,14 @@ struct AchievementEditorSheet: View {
     @State private var draft: AchievementItem
     @State private var date: Date
     @State private var showingFileImporter: Bool = false
-    /// Reading the attached certificate to fill the form
-    @State private var isReadingCertificate: Bool = false
-    @State private var readMessage: String?
-    let onSave: (AchievementItem) -> Void
+    @State private var stagedToken: UUID?
+    @State private var extractionTask: Task<Void, Never>?
+    @State private var extractionGeneration = UUID()
+    @State private var isExtracting = false
+    @State private var editedFields: Set<String> = []
+    let onSave: (AchievementItem) -> Task<Bool, Never>
 
-    init(item: AchievementItem? = nil, category: AchievementCategory = .certificates, onSave: @escaping (AchievementItem) -> Void) {
+    init(item: AchievementItem? = nil, category: AchievementCategory = .certificates, onSave: @escaping (AchievementItem) -> Task<Bool, Never>) {
         let base = item ?? AchievementItem(
             id: UUID().uuidString,
             title: "",
@@ -2483,21 +2546,74 @@ struct AchievementEditorSheet: View {
     private var urlBinding: Binding<String> {
         Binding(
             get: { draft.credentialURL ?? "" },
-            set: { draft.credentialURL = $0.isEmpty ? nil : $0 }
+            set: { draft.credentialURL = $0.isEmpty ? nil : $0; editedFields.insert("url") }
         )
+    }
+
+    private func fieldBinding(_ keyPath: WritableKeyPath<AchievementItem, String>, field: String) -> Binding<String> {
+        Binding(get: { draft[keyPath: keyPath] }, set: {
+            draft[keyPath: keyPath] = $0
+            editedFields.insert(field)
+        })
+    }
+
+    private var dateBinding: Binding<Date> {
+        Binding(get: { date }, set: {
+            date = $0
+            draft.dateEarned = achievementDateFormatter.string(from: $0)
+            editedFields.insert("date")
+        })
+    }
+
+    private func cancelExtraction() {
+        extractionTask?.cancel()
+        extractionTask = nil
+        extractionGeneration = UUID()
+        isExtracting = false
+    }
+
+    private func analyseAttachment(_ entry: AttachmentStore.Pending) {
+        cancelExtraction()
+        let generation = extractionGeneration
+        let account = DeviceIdentity.deviceID
+        isExtracting = true
+        extractionTask = Task { @MainActor in
+            defer { if extractionGeneration == generation { isExtracting = false } }
+            let worker = Task.detached(priority: .userInitiated) {
+                try CertificateAnalysis.extract(data: entry.data, contentType: entry.contentType)
+            }
+            do {
+                let details = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+                guard !Task.isCancelled, extractionGeneration == generation,
+                      AttachmentStore.pending[draft.id]?.token == entry.token,
+                      DeviceIdentity.deviceID == account else { return }
+                if draft.title.isEmpty && !editedFields.contains("title"), let title = details.title { draft.title = title }
+                if draft.issuer.isEmpty && !editedFields.contains("issuer"), let issuer = details.issuer { draft.issuer = issuer }
+                if (draft.credentialURL ?? "").isEmpty && !editedFields.contains("url"), let url = details.credentialURL { draft.credentialURL = url }
+                if draft.dateEarned.isEmpty && !editedFields.contains("date"), let found = details.date {
+                    date = found
+                    draft.dateEarned = achievementDateFormatter.string(from: found)
+                }
+                isExtracting = false
+            } catch is CancellationError {
+                // Removed/replaced attachments and dismissed sheets must not receive stale results.
+            } catch {
+                guard !Task.isCancelled, extractionGeneration == generation, DeviceIdentity.deviceID == account else { return }
+                isExtracting = false
+                // Unreadable/unsupported extraction leaves the attachment and manual fields intact.
+                // No popup, automatic retry, document logging or external AI request.
+            }
+        }
     }
 
     var body: some View {
         ProfileSheetScaffold(
             title: "Achievement",
-            canSave: !draft.title.trimmingCharacters(in: .whitespaces).isEmpty
+            canSave: !draft.title.trimmingCharacters(in: .whitespaces).isEmpty && !isExtracting,
+            requiredHint: isExtracting ? "Reading certificate on this device. Review the details before saving." : "Add a title to save."
         ) {
-            var saved = draft
-            saved.dateEarned = achievementDateFormatter.string(from: date)
-            onSave(saved)
+            return await onSave(draft).value
         } content: {
-            certificateCard
-
             ProfileCard {
                 Text("Folder")
                     .font(.system(size: 12, weight: .bold))
@@ -2516,27 +2632,35 @@ struct AchievementEditorSheet: View {
             }
 
             ProfileCard {
-                ProfileField(title: "Title", text: $draft.title, placeholder: "e.g. AWS Certified Cloud Practitioner")
-                ProfileField(title: "Issuer", text: $draft.issuer, placeholder: "Who awarded it?")
-                DatePicker("Date Earned", selection: $date, in: ...Date(), displayedComponents: .date)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(AlineTheme.inkPrimary)
+                ProfileField(title: "Title", text: fieldBinding(\.title, field: "title"), placeholder: "e.g. AWS Certified Cloud Practitioner")
+                ProfileField(title: "Issuer", text: fieldBinding(\.issuer, field: "issuer"), placeholder: "Who awarded it?")
+                HStack {
+                    Text("Date Earned")
+                    Spacer()
+                    DatePicker("Date Earned", selection: dateBinding, in: ...Date(), displayedComponents: .date)
+                        .labelsHidden()
+                        .opacity(achievementDateFormatter.date(from: draft.dateEarned) == nil ? 0.015 : 1)
+                        .overlay {
+                            if achievementDateFormatter.date(from: draft.dateEarned) == nil {
+                                Text(draft.dateEarned.isEmpty ? "Not set" : draft.dateEarned)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .accessibilityLabel("Date Earned")
+                        .accessibilityValue(draft.dateEarned.isEmpty ? "Not set" : draft.dateEarned)
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(AlineTheme.inkPrimary)
                 ProfileField(title: "Description", text: $draft.descriptionText, placeholder: "What did you accomplish?", multiline: true)
             }
 
             ProfileCard {
                 ProfileField(title: "Credential URL", text: urlBinding, placeholder: "https://…", isURL: true)
-            }
-        }
-        .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.pdf, .image]) { result in
-            if case .success(let url) = result { attach(url) }
-        }
-    }
 
-    /// Attach first: the certificate fills in the rest of the form
-    private var certificateCard: some View {
-        ProfileCard {
-                Text("Certificate")
+                Text("Attachment")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundColor(AlineTheme.inkSecondary)
 
@@ -2547,7 +2671,7 @@ struct AchievementEditorSheet: View {
                             .foregroundColor(AlineTheme.inkPrimary)
                             .lineLimit(1)
                         Spacer()
-                        Button { draft.attachmentName = nil } label: {
+                        Button { cancelExtraction(); AttachmentStore.pending.removeValue(forKey: draft.id); draft.attachmentName = nil } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundColor(AlineTheme.inkMuted)
                         }
@@ -2557,14 +2681,9 @@ struct AchievementEditorSheet: View {
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.04)))
                 } else {
                     Button { showingFileImporter = true } label: {
-                        VStack(spacing: 4) {
-                            Text("Attach certificate")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundColor(AlineTheme.inkPrimary)
-                            Text("PDF or photo — we'll fill in the details")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(AlineTheme.inkSecondary)
-                        }
+                        Text("Attach a file")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(AlineTheme.inkPrimary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
                         .background(
@@ -2574,56 +2693,23 @@ struct AchievementEditorSheet: View {
                     }
                     .buttonStyle(.plain)
                 }
-
-                if isReadingCertificate {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Reading your certificate…")
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AlineTheme.inkSecondary)
-                } else if let readMessage {
-                    Text(readMessage)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(AlineTheme.inkSecondary)
-                }
+            }
         }
-    }
-
-    /// Stores the file, then fills every empty field from what the certificate says.
-    private func attach(_ url: URL) {
-        let hasAccess = url.startAccessingSecurityScopedResource()
-        AttachmentStore.store(url, forAchievement: draft.id)
-        // Read from the app's own copy (the picked file's access ends here)
-        let local = URL.documentsDirectory.appendingPathComponent("Attachments/\(draft.id)/\(url.lastPathComponent)")
-        if hasAccess { url.stopAccessingSecurityScopedResource() }
-        draft.attachmentName = url.lastPathComponent
-        isReadingCertificate = true
-        readMessage = nil
-        Task { @MainActor in
-            let fields = await CertificateReader.read(local)
-            var filled = 0
-            @MainActor func fill(_ keyPath: WritableKeyPath<AchievementItem, String>, _ value: String) {
-                guard draft[keyPath: keyPath].trimmingCharacters(in: .whitespaces).isEmpty, !value.isEmpty else { return }
-                draft[keyPath: keyPath] = value
-                filled += 1
+        .onDisappear {
+            cancelExtraction()
+            if let stagedToken, AttachmentStore.pending[draft.id]?.token == stagedToken {
+                AttachmentStore.pending.removeValue(forKey: draft.id)
             }
-            fill(\.title, fields.title)
-            fill(\.issuer, fields.issuer)
-            fill(\.descriptionText, fields.description)
-            if (draft.credentialURL ?? "").isEmpty, !fields.credentialURL.isEmpty {
-                draft.credentialURL = fields.credentialURL
-                filled += 1
+        }
+        .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.pdf, .image]) { result in
+            if case .success(let url) = result {
+                do {
+                    draft.attachmentName = try AttachmentStore.stage(url, id: draft.id)
+                    BackendSession.shared.clearFailure("Read attachment")
+                    if let entry = AttachmentStore.pending[draft.id] { stagedToken = entry.token; analyseAttachment(entry) }
+                }
+                catch { BackendSession.shared.report("Read attachment", error) }
             }
-            if let parsed = fields.date {
-                date = min(parsed, Date())
-                filled += 1
-            }
-            if let category = fields.category { draft.category = category }
-            isReadingCertificate = false
-            readMessage = filled > 0
-                ? "Filled in from your certificate — check the details before saving."
-                : "Couldn't read details from this file. Fill them in below."
         }
     }
 }
@@ -2641,8 +2727,11 @@ public struct HelpAndFeedbackSheet: View {
             canSave: !feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             requiredHint: "Write your feedback to send it."
         ) {
-            let message = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
-            Task { try? await AlineAPI.sendFeedback(category: "General", message: message) }
+            let message = feedback
+            return await BackendSession.shared.write("Send feedback") {
+                try await AlineAPI.sendFeedback(category: "General", message: message)
+                return {}
+            }.value
         } content: {
             ProfileCard {
                 ProfileField(title: "Send us feedback", text: $feedback, placeholder: "Tell us what's working and what isn't", multiline: true)
@@ -2690,6 +2779,8 @@ public struct HelpAndFeedbackSheet: View {
 public struct DeleteAccountConfirmationSheet: View {
     @ObservedObject public var navViewModel: AppNavigationViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var isDeleting = false
+    @State private var deletionError: String?
     @State private var confirmationWord: String = ""
 
     private var isConfirmed: Bool {
@@ -2756,11 +2847,13 @@ public struct DeleteAccountConfirmationSheet: View {
 
                     // Delete Account Button (Disabled until 'delete' is typed)
                     Button {
-                        if isConfirmed {
-                            dismiss()
-                            withAnimation(.easeInOut(duration: 0.35)) {
-                                navViewModel.deleteAccount()
-                            }
+                        guard isConfirmed && !isDeleting else { return }
+                        isDeleting = true
+                        Task {
+                            let deleted = await navViewModel.deleteAccount().value
+                            isDeleting = false
+                            if deleted { dismiss() }
+                            else { deletionError = "The account couldn’t be deleted. Backend account-deletion setup may be incomplete. No deletion was confirmed." }
                         }
                     } label: {
                         Text("Delete Account")
@@ -2773,7 +2866,7 @@ public struct DeleteAccountConfirmationSheet: View {
                                     .fill(isConfirmed ? Color(red: 0.88, green: 0.22, blue: 0.22) : Color.gray.opacity(0.35))
                             )
                     }
-                    .disabled(!isConfirmed)
+                    .disabled(!isConfirmed || isDeleting)
                     .buttonStyle(.plain)
                     .padding(.horizontal, 8)
 
@@ -2788,6 +2881,12 @@ public struct DeleteAccountConfirmationSheet: View {
             }
             .navigationBarTitleDisplayMode(.inline)
         }
+        .disabled(isDeleting)
+        .interactiveDismissDisabled(isDeleting)
+        .backendStatus()
+        .alert("Couldn’t Delete Account", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
+            Button("OK", role: .cancel) { deletionError = nil }
+        } message: { Text(deletionError ?? "") }
         .presentationDetents([.height(440), .medium])
     }
 }
@@ -2812,7 +2911,7 @@ public struct DeleteAccountConfirmationSheet: View {
 }
 
 #Preview("Add Achievement Sheet") {
-    AchievementEditorSheet { _ in }
+    AchievementEditorSheet { _ in Task { true } }
 }
 
 #Preview("Help and Support Sheet") {
