@@ -29,3 +29,5 @@ Company identity update: original logos cover 420/422 registry companies; Silico
 Onboarding loading update: the approved merging-card screen gates the first dashboard on committed jobs, marks and recommendation scores. Progress reaches 100% only on current-account success; failures retry below 100%. Existing dashboard styling is unchanged. See Onboarding-loading.md for validation and device checks.
 
 Match badge colors: 80–100% uses the existing green foreground/background; 60–79% uses yellow; below 60% uses red. The actual model was checked at 59, 60, 79, 80, 85, 86 and 100.
+
+Standalone iPhone connection fix: explicitly embed ALINE_API_BASE_URL in Debug and Release Info.plists. Xcode-processed metadata and the actual APIClient verify hosted requests without scheme environment variables; explicit local development still works. See Connection-fix.md.
