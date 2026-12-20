@@ -66,7 +66,7 @@ The runner uses a disposable local fixture server. Validation before this public
 
 PR #1 (https://github.com/Mouriyan-gandhi/aline/pull/1) was merged on December 20. The onboarding-loading update is a later commit on Harshit's integration branch and needs its own follow-up PR; it is not included in the already merged PR. This publication does not change Mouryan's main.
 
-The hosted backend currently runs commit 2f00e6d from this integration branch. Automatic deployment is disabled. This frontend/docs publication does not deploy a new backend or switch the service repository/branch. No paid resources were enabled.
+The hosted backend currently runs commit 0e7399e from this integration branch. Automatic deployment is disabled. This frontend/docs publication does not deploy a new backend or switch the service repository/branch. No paid resources were enabled.
 
 
 The focused certificate suite passed with an actual synthetic text PDF. Real image OCR remains a device check because Vision is unavailable in this command-line session. This update has no backend changes and does not deploy a new service.
@@ -75,3 +75,5 @@ The focused certificate suite passed with an actual synthetic text PDF. Real ima
 Original company logos now cover 420 of 422 registry companies; Silicon Labs (written permission needed), Falcon (identity unverified), and unknown names use a neutral building symbol. Generated monograms are removed. The update is local/offline and preserves card layout. See [badge implementation and validation](docs/Company-badges.md).
 
 Initial dashboard entry after sign-in or onboarding now displays the approved merging-card loading screen and opens Discover only after the real opportunity array commits. The progress bar reaches 100% on success, with failure/retry and Reduce Motion support. See [onboarding preparation](docs/Onboarding-loading.md). Existing dashboard design is preserved; this newest complete app still needs a normal Xcode build/device check.
+
+Completed job feeds now persist in PostgreSQL and are restored before refresh, preventing small cold-start batches from replacing the full catalog. The backend-only fix is deployed on Render Free. See [job-feed consistency](docs/Job-feed-consistency.md).

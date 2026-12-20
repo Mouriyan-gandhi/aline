@@ -33,3 +33,5 @@ Match badge colors: 80â€“100% uses the existing green foreground/background; 60â
 Standalone iPhone connection fix: explicitly embed ALINE_API_BASE_URL in Debug and Release Info.plists. Xcode-processed metadata and the actual APIClient verify hosted requests without scheme environment variables; explicit local development still works. See Connection-fix.md.
 
 Returning sign-ins now reuse the approved preparation screen while the initial job feed is loading. This includes Google sign-in and restoration on fresh app launches; tab changes and ordinary foreground refreshes do not repeat the loader.
+
+Job-feed consistency: completed catalogs persist in PostgreSQL across process restarts; partial initial company batches are no longer published. SQLite/PostgreSQL checks and live restoration of 1,103 job IDs passed. See Job-feed-consistency.md.

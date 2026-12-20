@@ -23,3 +23,7 @@ The SQLite HTTP suite covers complete first-load waiting, restored snapshots, up
 Deployment and live/restart verification are recorded below after completion.
 
 Pre-deploy validation: 23 SQLite HTTP tests passed. Five isolated PostgreSQL checks passed (four on the first pass; the timestamp round-trip assertion was adjusted for sub-millisecond driver precision and the remaining case rerun passed, including private-table/RLS checks). Job identities and payloads are preserved.
+
+The first rollout bootstrapped 1,103 public jobs from the old server. Before/after company metadata confirmed the capture belonged to the same completed catalog; each job mapped unambiguously to a registered source and original job IDs were verified after database readback. No account/resume records were accessed. Legacy failure counters were not exposed by the old service, so that grace count begins anew for this initial bootstrap.
+
+Live verification: backend revision 0e7399e1999f09a4fa7bfabf70a7e301bdd6afdd, deployment dep-dcjqr2rncjis73astqsg, reached live on December 20. The new process logged “Restored completed job feed: 1103 jobs.” /companies returned cache_complete=true, cache_refreshing=true and cache_job_count=1103 while refreshing; /health returned 200. A full /jobs request retained exactly the 1,103 captured job IDs, and health stayed 200 afterward. The new process therefore served the complete durable feed immediately instead of a small startup batch.
