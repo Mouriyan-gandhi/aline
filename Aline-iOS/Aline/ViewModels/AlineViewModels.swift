@@ -839,7 +839,7 @@ public final class ResumeViewModel: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled, aiRequest == requestID, BackendSession.shared.generation == epoch else { return }
-                sessionChatMessages.append(AIChatMessage(sender: .ai, text: "AI unavailable: " + error.localizedDescription))
+                sessionChatMessages.append(AIChatMessage(sender: .ai, text: error.localizedDescription))
             }
         }
     }
@@ -896,7 +896,7 @@ public final class ResumeViewModel: ObservableObject {
                 sessionChatMessages.append(reply)
             } catch {
                 guard !Task.isCancelled, aiRequest == requestID, BackendSession.shared.generation == epoch else { return }
-                sessionChatMessages.append(AIChatMessage(sender: .ai, text: "AI unavailable: " + error.localizedDescription))
+                sessionChatMessages.append(AIChatMessage(sender: .ai, text: error.localizedDescription))
             }
         }
     }
