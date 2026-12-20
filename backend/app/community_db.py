@@ -101,6 +101,12 @@ def init_db() -> None:
             conn.execute(f"REVOKE ALL ON SCHEMA {schema_name()} FROM PUBLIC, anon, authenticated")
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS job_feed_snapshot (
+                id TEXT PRIMARY KEY,
+                data TEXT NOT NULL,
+                completed_at DOUBLE PRECISION NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 device_id TEXT UNIQUE NOT NULL,

@@ -248,22 +248,67 @@ class IntegrationTests(unittest.TestCase):
         payload['filename'] = 'unsafe\r\nX-Injected: yes.pdf'
         self.assertEqual(self.client.put('/files/unsafe-name', json=payload).status_code, 400)
 
-    def test_initial_batch_is_usable_before_full_scrape_finishes(self):
+    def test_initial_feed_waits_for_completed_scrape(self):
         import asyncio
-        self.request('GET', '/jobs')  # finish the setup fixture's startup task
+        import time
+        self.request('GET', '/jobs')
         main.cache = main.JobsCache()
-        job = Job(id='first-batch', company='First Company', platform='test', title='Software Engineer Intern', location='Bengaluru', apply_url='https://example.com/first')
+        first = Job(id='first-batch', company='First Company', platform='test', title='Software Engineer Intern', location='Bengaluru', apply_url='https://example.com/first')
+        second = first.model_copy(update={'id': 'last-batch'})
         async def slow_scrape():
-            main.publish_initial_jobs([job])
             await asyncio.sleep(0.2)
-            return {main._company_key(main.COMPANIES[0]): ([job], True)}
+            self.assertEqual(main.cache.jobs, [], 'An in-progress batch must not be published')
+            return {main._company_key(main.COMPANIES[0]): ([first, second], True)}
         with patch.object(main, 'scrape_all', slow_scrape):
+            started = time.monotonic()
             result = self.request('GET', '/jobs')
-            self.assertEqual(result[0]['id'], 'first-batch')
-            self.assertTrue(main.cache.refreshing)
-            self.assertEqual(main.cache.last_refreshed, 0)
-            main.publish_initial_jobs([job])
-            self.assertEqual(len(main.cache.jobs), 1)
+            self.assertGreaterEqual(time.monotonic() - started, 0.18)
+        self.assertEqual({job['id'] for job in result}, {'first-batch', 'last-batch'})
+        self.assertFalse(main.cache.refreshing)
+        self.assertGreater(main.cache.last_refreshed, 0)
+        self.assertTrue(self.request('GET', '/companies')['cache_complete'])
+
+    def test_completed_feed_survives_restart_and_failed_refresh(self):
+        from app.job_feed_store import load_completed_feed
+        self.request('GET', '/jobs')
+        timestamp = main.cache.last_refreshed
+        main.cache = main.JobsCache()
+        self.client.portal.call(main.restore_completed_feed)
+        self.assertEqual([job.id for job in main.cache.jobs], ['test-job'])
+        self.assertAlmostEqual(main.cache.last_refreshed, timestamp, places=4)
+        async def fail():
+            raise RuntimeError('synthetic upstream outage')
+        with patch.object(main, 'scrape_all', fail):
+            self.client.portal.call(main.refresh_cache)
+        self.assertEqual(self.request('GET', '/jobs')[0]['id'], 'test-job')
+        self.assertAlmostEqual(load_completed_feed()[2], timestamp, places=4)
+        if db.is_postgres():
+            with db._connection() as connection:
+                for role in ['anon', 'authenticated']:
+                    self.assertFalse(connection.execute("SELECT has_table_privilege(?, 'job_feed_snapshot', 'SELECT') AS allowed", (role,)).fetchone()['allowed'])
+                self.assertTrue(connection.execute("SELECT rowsecurity FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'job_feed_snapshot'").fetchone()['rowsecurity'])
+
+    def test_snapshot_write_failure_cannot_replace_published_feed(self):
+        self.request('GET', '/jobs')
+        timestamp = main.cache.last_refreshed
+        changed = main.cache.jobs[0].model_copy(update={'id': 'not-committed'})
+        async def fresh():
+            return {main._company_key(main.COMPANIES[0]): ([changed], True)}
+        with patch.object(main, 'scrape_all', fresh), patch.object(main, 'save_completed_feed', side_effect=RuntimeError('synthetic database outage')):
+            self.client.portal.call(main.refresh_cache)
+        self.assertEqual([job.id for job in main.cache.jobs], ['test-job'])
+        self.assertAlmostEqual(main.cache.last_refreshed, timestamp, places=4)
+
+    def test_successful_empty_feed_survives_restore(self):
+        self.request('GET', '/jobs')
+        async def empty():
+            return {main._company_key(main.COMPANIES[0]): ([], True)}
+        with patch.object(main, 'scrape_all', empty):
+            self.client.portal.call(main.refresh_cache)
+        main.cache = main.JobsCache()
+        self.client.portal.call(main.restore_completed_feed)
+        self.assertGreater(main.cache.last_refreshed, 0)
+        self.assertEqual(self.request('GET', '/jobs'), [])
 
     def test_cold_start_failure_returns_retryable_error(self):
         async def fail():
