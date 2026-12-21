@@ -108,5 +108,40 @@ async def preparation_requests(request: Request, call_next):
         return JSONResponse([])
     return await call_next(request)
 
+# Interview action latency/failure contracts; never included in the deployed Docker image.
+question_fixture = {'delay': 0.0, 'fail': False, 'fail_after_commit': False, 'fail_reads': False}
+question_requests = {'save': 0, 'upvote': 0, 'reads': 0}
+
+@main.app.post('/__test_question_actions')
+async def question_action_scenario(request: Request):
+    values = await request.json()
+    if values.pop('reset_counts', False):
+        for key in question_requests: question_requests[key] = 0
+    question_fixture.update(values)
+    return {}
+
+@main.app.get('/__test_question_actions')
+async def question_action_stats():
+    return question_requests
+
+@main.app.middleware('http')
+async def question_action_requests(request: Request, call_next):
+    path = request.url.path
+    if request.method == 'GET' and path == '/interview/questions':
+        question_requests['reads'] += 1
+        if question_fixture['fail_reads']:
+            return JSONResponse({'detail': 'Synthetic question read failure'}, status_code=503)
+    if request.method == 'POST' and path.startswith('/interview/questions/') and path.rsplit('/', 1)[-1] in {'save', 'upvote'}:
+        action = path.rsplit('/', 1)[-1]
+        question_requests[action] += 1
+        await asyncio.sleep(float(question_fixture['delay']))
+        if question_fixture['fail']:
+            return JSONResponse({'detail': 'Synthetic question write failure'}, status_code=503)
+        response = await call_next(request)
+        if question_fixture['fail_after_commit']:
+            return JSONResponse({'detail': 'Synthetic lost acknowledgement'}, status_code=503)
+        return response
+    return await call_next(request)
+
 if __name__ == '__main__':
     uvicorn.run(main.app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning')

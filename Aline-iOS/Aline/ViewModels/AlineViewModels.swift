@@ -1198,6 +1198,10 @@ public final class CommunityViewModel: ObservableObject {
 public final class InterviewPrepViewModel: ObservableObject {
     func backendUpvoteCommitted() { upvoteFeedback += 1 }
     @Published public var questions: [InterviewQuestion] = []
+    // One request per question/action while its acknowledgement is in flight.
+    // Generation/token pairs prevent a late operation from clearing a new account's work.
+    var pendingQuestionMutations: [String: (generation: UUID, token: UUID)] = [:]
+
     
     // Multiple selection support (Items 3 & 4)
     @Published public var selectedCompanies: Set<String> = []
@@ -1605,11 +1609,13 @@ public final class InterviewPrepViewModel: ObservableObject {
         mutateBackendQuestion(question.id, save: false)
     }
 
-    public func toggleSave(for questionId: String) {
+    @discardableResult
+    public func toggleSave(for questionId: String) -> Task<Bool, Never> {
         mutateBackendQuestion(questionId, save: true)
     }
 
-    public func toggleSave(for question: InterviewQuestion) {
+    @discardableResult
+    public func toggleSave(for question: InterviewQuestion) -> Task<Bool, Never> {
         mutateBackendQuestion(question.id, save: true)
     }
 

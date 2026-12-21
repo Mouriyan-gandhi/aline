@@ -177,3 +177,8 @@ Deployment completed: source e87bb73264bd6516c30be3b3b06a18e9489983ff, Render de
 ## Interview results overflow correction (2026-12-21)
 
 User reported results extending sideways and navigation inaccessible. Reproduced actual card width 424 for a 342-point proposal. Removed fixed horizontal sizing from metadata pills and bounded InterviewWizardFlowView to GeometryReader safe-area size; role/topic labels have layout priority. Existing font/color/padding/grid and navigation button actions are unchanged. Native regression suite tests all 124 catalogue cards plus two stress cases across four phone widths and two text sizes; 3,024 measurements passed. Full edited view passes Swift syntax parse. This is an iOS-only fix requiring Aline Cloud Cmd-R, with real iPhone navigation acceptance still pending. See Interview-layout-fix.md.
+
+
+## Interview Save/Upvote immediate feedback (2026-12-21)
+
+Live logs showed successful toggle POSTs followed by full-bank GETs, with approximately 4–5 seconds between acknowledgement and the refresh. Client now updates saved/upvoted state immediately, suppresses duplicate in-flight toggles per question/action, reconciles the server boolean on success without a bank reload, and rolls back plus safely reads after failure/lost response. No automatic toggle replay. Account-generation/token guards isolate late responses. No app view/style/copy/navigation or production backend changes. Focused delayed/failure Swift HTTP tests passed along with existing viewmodel/request-state suites and iOS services/models/viewmodels typecheck. Rebuild Aline Cloud with Cmd-R. Details: Interview-actions-fix.md.

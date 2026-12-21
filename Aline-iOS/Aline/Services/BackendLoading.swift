@@ -190,17 +190,72 @@ extension InterviewPrepViewModel {
 
     @discardableResult
     func mutateBackendQuestion(_ id: String, save: Bool) -> Task<Bool, Never> {
-        guard questions.contains(where: { $0.id == id }) else { return Task { false } }
-        return BackendSession.shared.write(save ? "Save interview question" : "Upvote interview question") {
-            if save { _ = try await AlineAPI.toggleSave(questionID: id) }
-            else { _ = try await AlineAPI.toggleUpvote(questionID: id) }
-            let values = try await AlineAPI.interviewQuestions().map(InterviewQuestion.init(dto:))
-            return {
-                if !save, let value = values.first(where: { $0.id == id }), value.isUpvoted { self.backendUpvoteCommitted() }
-                self.questions = values
+        let session = BackendSession.shared
+        let epoch = session.generation
+        let key = (save ? "save:" : "upvote:") + id
+        pendingQuestionMutations = pendingQuestionMutations.filter { $0.value.generation == epoch }
+        guard pendingQuestionMutations[key] == nil,
+              let index = questions.firstIndex(where: { $0.id == id }) else { return Task { false } }
+        let before = questions[index]
+        let token = UUID()
+        pendingQuestionMutations[key] = (epoch, token)
+
+        // Publish inside the tap's animation transaction, before any network wait.
+        if save {
+            questions[index].isSaved.toggle()
+        } else {
+            questions[index].isUpvoted.toggle()
+            questions[index].upvotesCount = max(0, before.upvotesCount + (before.isUpvoted ? -1 : 1))
+        }
+
+        let write = session.write(save ? "Save interview question" : "Upvote interview question") {
+            defer {
+                if self.pendingQuestionMutations[key]?.token == token {
+                    self.pendingQuestionMutations.removeValue(forKey: key)
+                }
+            }
+            do {
+                let confirmed = save ? try await AlineAPI.toggleSave(questionID: id)
+                                     : try await AlineAPI.toggleUpvote(questionID: id)
+                return {
+                    guard let current = self.questions.firstIndex(where: { $0.id == id }) else { return }
+                    // Commit only this action. A Save acknowledgement must not overwrite
+                    // a pending Upvote (or replace the entire catalogue with a stale read).
+                    if save {
+                        self.questions[current].isSaved = confirmed
+                    } else {
+                        let optimistic = self.questions[current].isUpvoted
+                        if optimistic != confirmed {
+                            self.questions[current].upvotesCount = max(0,
+                                self.questions[current].upvotesCount + (confirmed ? 1 : -1))
+                        }
+                        self.questions[current].isUpvoted = confirmed
+                        if confirmed && !before.isUpvoted { self.backendUpvoteCommitted() }
+                    }
+                }
+            } catch {
+                if session.generation == epoch,
+                   let current = self.questions.firstIndex(where: { $0.id == id }) {
+                    if save { self.questions[current].isSaved = before.isSaved }
+                    else {
+                        self.questions[current].isUpvoted = before.isUpvoted
+                        self.questions[current].upvotesCount = before.upvotesCount
+                    }
+                }
+                throw error
             }
         }
+        return Task { @MainActor [weak self] in
+            let succeeded = await write.value
+            // A lost response can follow a committed toggle. Reconcile with a safe GET;
+            // never replay a toggle POST, which could undo the user's original action.
+            if !succeeded, session.generation == epoch, !Task.isCancelled {
+                await self?.loadBackend()
+            }
+            return succeeded
+        }
     }
+
 }
 
 
