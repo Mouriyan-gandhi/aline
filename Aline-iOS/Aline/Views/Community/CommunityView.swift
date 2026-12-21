@@ -3589,22 +3589,26 @@ public struct InterviewWizardFlowView: View {
     @State private var selectedWizardQuestion: InterviewQuestion? = nil
 
     public var body: some View {
-        ZStack {
-            DiscoverBackgroundArtwork()
-                .ignoresSafeArea()
+        GeometryReader { geometry in
+            ZStack {
+                DiscoverBackgroundArtwork()
+                    .ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                topNavBar
+                VStack(spacing: 0) {
+                    topNavBar
 
-                switch viewModel.wizardStep {
-                case 1:
-                    stepOneView
-                case 2:
-                    stepTwoView
-                default:
-                    stepThreeResultsView
+                    switch viewModel.wizardStep {
+                    case 1:
+                        stepOneView
+                    case 2:
+                        stepTwoView
+                    default:
+                        stepThreeResultsView
+                    }
                 }
             }
+            // A long question/tag must never displace the navigation controls.
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -4387,7 +4391,6 @@ public struct InterviewQuestionItemCard: View {
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(AlineTheme.inkPrimary)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Color.white)
@@ -4400,7 +4403,7 @@ public struct InterviewQuestionItemCard: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(AlineTheme.inkSecondary)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Color.black.opacity(0.04))
@@ -4411,7 +4414,7 @@ public struct InterviewQuestionItemCard: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(AlineTheme.inkSecondary)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Color.black.opacity(0.04))

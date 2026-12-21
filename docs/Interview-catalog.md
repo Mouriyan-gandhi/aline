@@ -65,3 +65,7 @@ Normal Xcode build, simulator/device visual inspection and final tap-through rem
 - X (Twitter): 11
 - Yahoo: 2
 - Yelp: 1
+
+## Follow-up: results width correction
+
+Long imported company labels exposed an existing fixed-width pill layout bug on the real phone. Interview-layout-fix.md documents the correction: labels now fit the card and the wizard is bounded to the available screen width. This follow-up changes only those constraints; original typography, margins, colors, selector grids and navigation actions remain the same. Native SwiftUI regression checks passed for 126 cards at four phone widths and two text sizes.
