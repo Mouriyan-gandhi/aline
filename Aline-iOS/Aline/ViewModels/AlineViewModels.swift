@@ -1083,6 +1083,12 @@ public final class ResumeViewModel: ObservableObject {
 @MainActor
 public final class CommunityViewModel: ObservableObject {
     func backendUpvoteCommitted() { upvoteFeedback += 1 }
+    let toggleIntents = ToggleIntentCoordinator()
+    var commentAliases: [String: String] = [:]
+    var pendingShares: [String: Int] = [:]
+    var shareEpoch: UUID?
+    var pendingReports: [String: Task<Bool, Never>] = [:]
+    @Published var followingPreviews: [String: (epoch: UUID, value: Bool)] = [:]
     public enum CommunitySubFeed: String, CaseIterable {
         case forYou = "For You"
         case following = "Following"
@@ -1135,59 +1141,70 @@ public final class CommunityViewModel: ObservableObject {
     }
 
     public var postsForFollowedCompanies: [DiscussionPost] {
-        let followedNames = Set(followedCompanies.map { $0.name.lowercased() })
-        return filteredPosts.filter { post in
-            guard let comp = post.companyName?.lowercased() else { return false }
-            return followedNames.contains(comp)
-        }
+        filteredPosts.filter { isFollowing(companyName: $0.companyName) }
     }
 
-    public func toggleFollowCompany(name: String) {
-        BackendSession.shared.write("Follow company") {
-            _ = try await AlineAPI.toggleFollow(company: name)
-            let values = try await AlineAPI.companies().map(CompanyCommunity.init(dto:))
-            return { self.companies = values }
-        }
+    @discardableResult
+    public func toggleFollowCompany(name: String) -> Task<Bool, Never> {
+        followBackendCompany(name)
     }
 
     public func isFollowing(companyName: String?) -> Bool {
         guard let name = companyName, !name.isEmpty else { return false }
+        if let preview = followingPreviews[name.lowercased()], preview.epoch == BackendSession.shared.generation { return preview.value }
         return companies.first(where: { $0.name.lowercased() == name.lowercased() })?.isFollowing ?? false
     }
 
-    public func toggleLike(for postId: String) {
-        mutateBackendPost(postId, label: "Like discussion") { _ = try await AlineAPI.toggleLike(discussionID: postId) }
-    }
+    @discardableResult
+    public func toggleLike(for postId: String) -> Task<Bool, Never> { toggleBackendPost(postId, save: false) }
 
-    /// Counts upvotes on posts, comments and replies (not removals); the app plays a medium tap on each
+    /// Counts confirmed upvotes on posts, comments and replies, excluding removals.
     @Published public private(set) var upvoteFeedback: Int = 0
 
-    public func toggleSave(for postId: String) {
-        mutateBackendPost(postId, label: "Save discussion") { _ = try await AlineAPI.toggleSave(discussionID: postId) }
-    }
+    @discardableResult
+    public func toggleSave(for postId: String) -> Task<Bool, Never> { toggleBackendPost(postId, save: true) }
 
     @discardableResult
     public func addComment(to postId: String, text: String) -> Task<Bool, Never> {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Task { false } }
-        return mutateBackendPost(postId, label: "Add comment") { _ = try await AlineAPI.addComment(discussionID: postId, body: text) }
+        createBackendComment(postID: postId, parentID: nil, text: text)
     }
 
     @discardableResult
     public func addReply(to postId: String, commentId: String, text: String) -> Task<Bool, Never> {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Task { false } }
-        return mutateBackendPost(postId, label: "Add reply") { _ = try await AlineAPI.addComment(discussionID: postId, body: text, parentID: commentId) }
+        createBackendComment(postID: postId, parentID: commentId, text: text)
     }
 
-    public func toggleLikeComment(postId: String, commentId: String) {
-        mutateBackendPost(postId, label: "Like comment") { _ = try await AlineAPI.toggleCommentLike(commentId) }
+    @discardableResult
+    public func toggleLikeComment(postId: String, commentId: String) -> Task<Bool, Never> {
+        likeBackendComment(postID: postId, commentID: commentId)
     }
 
-    public func incrementShare(for postId: String) {
-        mutateBackendPost(postId, label: "Share discussion") { _ = try await AlineAPI.share(discussionID: postId) }
+    @discardableResult
+    public func incrementShare(for postId: String) -> Task<Bool, Never> { shareBackendPost(postId) }
+
+    @discardableResult
+    public func deleteComment(postId: String, commentId: String) -> Task<Bool, Never> {
+        deleteBackendComment(postID: postId, commentID: commentId)
     }
 
-    public func deleteComment(postId: String, commentId: String) {
-        mutateBackendPost(postId, label: "Delete comment") { try await AlineAPI.deleteComment(commentId) }
+    @discardableResult
+    public func reportComment(postID: String, commentID: String) -> Task<Bool, Never> {
+        let key = BackendSession.shared.generation.uuidString + ":" + commentID
+        if let pending = pendingReports[key] { return pending }
+        guard let comment = localComment(postID: postID, commentID: commentID) else { return Task { false } }
+        let rawMessage = "Discussion: \(postID)\nComment: \(resolvedCommentID(commentID))\nContent: \(comment.text)"
+        let message = String(String.UnicodeScalarView(rawMessage.unicodeScalars.prefix(2000)))
+        let write = BackendSession.shared.write("Report comment") {
+            try await AlineAPI.sendFeedback(category: "Community report", message: message)
+            return {}
+        }
+        let task = Task { @MainActor in
+            let success = await write.value
+            self.pendingReports.removeValue(forKey: key)
+            return success
+        }
+        pendingReports[key] = task
+        return task
     }
 
     public init() {}
@@ -1198,11 +1215,8 @@ public final class CommunityViewModel: ObservableObject {
 public final class InterviewPrepViewModel: ObservableObject {
     func backendUpvoteCommitted() { upvoteFeedback += 1 }
     @Published public var questions: [InterviewQuestion] = []
-    // One request per question/action while its acknowledgement is in flight.
-    // Generation/token pairs prevent a late operation from clearing a new account's work.
-    var pendingQuestionMutations: [String: (generation: UUID, token: UUID)] = [:]
+    let toggleIntents = ToggleIntentCoordinator()
 
-    
     // Multiple selection support (Items 3 & 4)
     @Published public var selectedCompanies: Set<String> = []
     @Published public var selectedRoles: Set<String> = []
@@ -1617,6 +1631,11 @@ public final class InterviewPrepViewModel: ObservableObject {
     @discardableResult
     public func toggleSave(for question: InterviewQuestion) -> Task<Bool, Never> {
         mutateBackendQuestion(question.id, save: true)
+    }
+
+    @discardableResult
+    public func ensureUpvoted(for question: InterviewQuestion) -> Task<Bool, Never> {
+        mutateBackendQuestion(question.id, save: false, target: true)
     }
 
     public func toggleHint(for id: String) {

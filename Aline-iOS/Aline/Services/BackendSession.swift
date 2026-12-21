@@ -138,3 +138,61 @@ final class BackendSession: ObservableObject {
         }
     }
 }
+
+/// Preserve every tap's latest intent while acknowledging successful toggles serially.
+/// Failed/ambiguous POSTs are never replayed; a safe read reconciles them instead.
+@MainActor
+final class ToggleIntentCoordinator {
+    private final class Intent {
+        let epoch: UUID
+        var confirmed: Bool
+        var desired: Bool
+        var task: Task<Bool, Never>?
+        init(epoch: UUID, confirmed: Bool, target: Bool?) {
+            self.epoch = epoch; self.confirmed = confirmed; self.desired = target ?? !confirmed
+        }
+    }
+    private var intents: [String: Intent] = [:]
+    var hasPendingActions: Bool { intents.values.contains { $0.epoch == BackendSession.shared.generation } }
+
+    func toggle(key: String, label: String, current: Bool, target: Bool? = nil,
+                apply: @escaping @MainActor (Bool) -> Void,
+                request: @escaping @MainActor () async throws -> Bool,
+                feedback: @escaping @MainActor () -> Void = {},
+                reconcile: @escaping @MainActor () async -> Void) -> Task<Bool, Never> {
+        let session = BackendSession.shared
+        let epoch = session.generation
+        if let active = intents[key], active.epoch == epoch, let task = active.task {
+            active.desired = target ?? !active.desired
+            apply(active.desired)
+            return task
+        }
+        let intent = Intent(epoch: epoch, confirmed: current, target: target)
+        intents[key] = intent
+        apply(intent.desired)
+        let write = session.write(label) {
+            defer { if self.intents[key] === intent { self.intents.removeValue(forKey: key) } }
+            do {
+                while intent.confirmed != intent.desired {
+                    intent.confirmed = try await request()
+                    guard session.generation == epoch, !Task.isCancelled else { throw CancellationError() }
+                }
+                return {
+                    apply(intent.desired)
+                    if !current && intent.confirmed { feedback() }
+                }
+            } catch {
+                if session.generation == epoch { apply(intent.confirmed) }
+                throw error
+            }
+        }
+        let task = Task { @MainActor in
+            let success = await write.value
+            if self.intents[key] === intent { self.intents.removeValue(forKey: key) }
+            if !success, session.generation == epoch, !Task.isCancelled { await reconcile() }
+            return success
+        }
+        intent.task = task
+        return task
+    }
+}

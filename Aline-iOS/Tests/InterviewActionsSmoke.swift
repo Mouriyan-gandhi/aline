@@ -23,23 +23,53 @@ private struct Counts: Decodable { let save: Int; let upvote: Int; let reads: In
             try await configure()
             let save = prep.toggleSave(for: id)
             precondition(current().isSaved && prep.savedQuestions.contains { $0.id == id }, "Save must update before awaiting the server")
-            let duplicateSave = prep.toggleSave(for: id)
+            let saved = await save.value
             let upvote = prep.toggleUpvote(for: id)
             precondition(current().isSaved && current().isUpvoted && current().upvotesCount == 1)
-            let duplicateUpvote = prep.toggleUpvote(for: id)
-            let ignoredSave = await duplicateSave.value
-            let ignoredUpvote = await duplicateUpvote.value
-            precondition(!ignoredSave && !ignoredUpvote)
-            let saved = await save.value
             let voted = await upvote.value
-            precondition(saved && voted && current().isSaved && current().isUpvoted)
+            precondition(saved && voted)
             var c = try await counts()
-            precondition(c.save == 1 && c.upvote == 1 && c.reads == 0, "No duplicate toggle or full-bank reload on success")
+            precondition(c.save == 1 && c.upvote == 1 && c.reads == 0)
             precondition(prep.upvoteFeedback == 1)
             let reopened = InterviewPrepViewModel()
             await reopened.loadBackend()
             let persisted = reopened.questions.first { $0.id == id }!
             precondition(persisted.isSaved && persisted.isUpvoted && persisted.upvotesCount == 1)
+
+            let ensured = await prep.ensureUpvoted(for: current()).value
+            precondition(ensured && current().isUpvoted)
+            c = try await counts(); precondition(c.upvote == 1, "Upvote Existing must never remove an existing vote")
+            try await configure()
+            let rapid = (0..<6).map { _ in prep.toggleSave(for: id) }
+            precondition(current().isSaved)
+            for task in rapid { let done = await task.value; precondition(done) }
+            c = try await counts(); precondition(c.save == 0, "Cancelled-out intents need no server toggle")
+            prep.toggleHint(for: id); precondition(prep.revealedHints.contains(id))
+            prep.toggleHint(for: id); precondition(!prep.revealedHints.contains(id))
+            prep.revealApproach(for: id); precondition(prep.revealedApproaches.contains(id))
+            prep.toggleApproach(for: id); precondition(!prep.revealedApproaches.contains(id))
+            prep.revealSolution(for: id); precondition(prep.revealedSolutions.contains(id))
+            prep.toggleSolution(for: id); precondition(!prep.revealedSolutions.contains(id))
+
+            // A second tap immediately reverses the first even during a delayed POST.
+            try await configure(Scenario(delay: 0.2))
+            let firstUnsave = prep.toggleSave(for: id)
+            precondition(!current().isSaved)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            let reverseSave = prep.toggleSave(for: id)
+            precondition(current().isSaved)
+            let a = await firstUnsave.value; let b = await reverseSave.value
+            precondition(a && b && current().isSaved)
+            let firstUnvote = prep.toggleUpvote(for: id)
+            precondition(!current().isUpvoted && current().upvotesCount == 0)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            let reverseVote = prep.toggleUpvote(for: id)
+            precondition(current().isUpvoted && current().upvotesCount == 1)
+            let d = await firstUnvote.value; let e = await reverseVote.value
+            precondition(d && e)
+            await reopened.loadBackend()
+            precondition(reopened.questions.first { $0.id == id }!.isSaved)
+            precondition(reopened.questions.first { $0.id == id }!.isUpvoted)
 
             // A failing unrelated catalogue read must not turn a successful write into failure.
             try await configure(Scenario(failReads: true))
@@ -92,9 +122,9 @@ private struct Counts: Decodable { let save: Int; let upvote: Int; let reads: In
                 let oldResult = await oldSave.value
                 let newResult = await newSave.value
                 precondition(!oldResult && newResult && current().isSaved && !current().isUpvoted)
-                precondition(prep.pendingQuestionMutations.isEmpty)
+                precondition(!prep.toggleIntents.hasPendingActions)
             }
-            print("PASS: immediate Save/Upvote, duplicate-tap suppression, independent acknowledgements, persistence, rollback, lost-response reconciliation and account-switch isolation.")
+            print("PASS: immediate Save/Upvote, rapid on/off intent, independent acknowledgements, persistence, rollback, lost-response reconciliation and account-switch isolation.")
         }
     }
 }

@@ -168,7 +168,7 @@ extension DiscussionPost {
 
     init(detail: DiscussionDetailDTO) {
         let replies = Dictionary(grouping: detail.comments.filter { $0.parentId != nil }, by: { $0.parentId! })
-        let topLevel = detail.comments.filter { $0.parentId == nil }.map { comment -> DiscussionComment in
+        let topLevel = detail.comments.filter { $0.parentId == nil }.reversed().map { comment -> DiscussionComment in
             var mapped = DiscussionComment(dto: comment)
             mapped.replies = (replies[comment.id] ?? []).map(DiscussionComment.init(dto:))
             return mapped

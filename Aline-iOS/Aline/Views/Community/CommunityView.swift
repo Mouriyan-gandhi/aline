@@ -2533,6 +2533,8 @@ public struct DiscussionDetailView: View {
     @State private var replyingToComment: DiscussionComment? = nil
     @State private var selectedCompanyCommunity: CompanyCommunity? = nil
     @State private var showReportAlert: Bool = false
+    @State private var reportSucceeded = false
+    @State private var reportingCommentIDs: Set<String> = []
     @FocusState private var isCommentFocused: Bool
 
     public init(
@@ -2585,6 +2587,9 @@ public struct DiscussionDetailView: View {
                             .alineGlassCircle()
                     }
                     .buttonStyle(.plain)
+                    .simultaneousGesture(TapGesture().onEnded {
+                        viewModel.incrementShare(for: livePost.id)
+                    })
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 14)
@@ -2656,10 +2661,10 @@ public struct DiscussionDetailView: View {
                 onSelectPost: { _ in }
             )
         }
-        .alert("Report Submitted", isPresented: $showReportAlert) {
+        .alert(reportSucceeded ? "Report Submitted" : "Report Not Submitted", isPresented: $showReportAlert) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Thank you for helping keep the Aline community safe. Our moderators will review this comment shortly.")
+            Text(reportSucceeded ? "Your report has been submitted." : "Your report couldn’t be submitted. Please try again.")
         }
         .backendStatus()
         .environment(\.colorScheme, .light)
@@ -2684,6 +2689,20 @@ public struct DiscussionDetailView: View {
                 description: "Discussions, interview tips, and questions for \(company).",
                 isFollowing: isFollowingCompany
             )
+        }
+    }
+
+    private func submitCommentReport(_ id: String) {
+        guard !reportingCommentIDs.contains(id) else { return }
+        reportingCommentIDs.insert(id)
+        let epoch = BackendSession.shared.generation
+        let task = viewModel.reportComment(postID: livePost.id, commentID: id)
+        Task {
+            let saved = await task.value
+            reportingCommentIDs.remove(id)
+            guard BackendSession.shared.generation == epoch else { return }
+            reportSucceeded = saved
+            showReportAlert = true
         }
     }
 
@@ -2941,7 +2960,7 @@ public struct DiscussionDetailView: View {
                         }
 
                         Button(role: .destructive) {
-                            showReportAlert = true
+                            submitCommentReport(comment.id)
                         } label: {
                             Label("Report Comment", systemImage: "exclamationmark.bubble")
                         }
@@ -2950,6 +2969,12 @@ public struct DiscussionDetailView: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(AlineTheme.inkSecondary)
+                        .opacity(reportingCommentIDs.contains(comment.id) ? 0 : 1)
+                        .overlay {
+                            if reportingCommentIDs.contains(comment.id) {
+                                ProgressView().controlSize(.mini).allowsHitTesting(false)
+                            }
+                        }
                         .padding(4)
                 }
                 .buttonStyle(.plain)
@@ -3051,7 +3076,7 @@ public struct DiscussionDetailView: View {
                                             }
 
                                             Button(role: .destructive) {
-                                                showReportAlert = true
+                                                submitCommentReport(reply.id)
                                             } label: {
                                                 Label("Report Reply", systemImage: "exclamationmark.bubble")
                                             }
@@ -3060,6 +3085,12 @@ public struct DiscussionDetailView: View {
                                         Image(systemName: "ellipsis")
                                             .font(.system(size: 12, weight: .semibold))
                                             .foregroundColor(AlineTheme.inkSecondary)
+                                            .opacity(reportingCommentIDs.contains(reply.id) ? 0 : 1)
+                                            .overlay {
+                                                if reportingCommentIDs.contains(reply.id) {
+                                                    ProgressView().controlSize(.mini).allowsHitTesting(false)
+                                                }
+                                            }
                                             .padding(3)
                                     }
                                     .buttonStyle(.plain)
@@ -3186,6 +3217,8 @@ public struct DiscussionDetailView: View {
                     Image(systemName: "paperplane.fill")
                         .font(.system(size: 15))
                         .foregroundColor(.white)
+                        .opacity(isSendingComment ? 0 : 1)
+                        .overlay { if isSendingComment { ProgressView().tint(.white).controlSize(.mini) } }
                         .frame(width: 42, height: 42)
                         .alineGlassCircle(selected: true)
                 }
@@ -3310,6 +3343,8 @@ public struct CreateDiscussionPostView: View {
                         Text("Publish")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.white)
+                            .opacity(isPublishing ? 0 : 1)
+                            .overlay { if isPublishing { ProgressView().tint(.white).controlSize(.mini) } }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 7)
                             .alineGlassCapsule(selected: true)
@@ -5030,6 +5065,8 @@ public struct ContributeQuestionModalView: View {
                         Text("Submit")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.white)
+                            .opacity(isSubmitting ? 0 : 1)
+                            .overlay { if isSubmitting { ProgressView().tint(.white).controlSize(.mini) } }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 7)
                             .alineGlassCapsule(selected: !questionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -5263,7 +5300,7 @@ public struct ContributeQuestionModalView: View {
                 guard !isSubmitting else { return }
                 isSubmitting = true
                 Task {
-                    let saved = await viewModel.toggleUpvote(for: existing).value
+                    let saved = await viewModel.ensureUpvoted(for: existing).value
                     isSubmitting = false
                     if saved {
                         viewModel.wizardSelectedCompany = existing.companyName

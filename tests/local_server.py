@@ -143,5 +143,49 @@ async def question_action_requests(request: Request, call_next):
         return response
     return await call_next(request)
 
+community_fixture = {'delay': 0.0, 'fail': False, 'read_delay': 0.0, 'fail_after_commit': False}
+community_requests = {'writes': 0, 'detail_reads': 0, 'active_details': 0, 'max_active_details': 0}
+
+@main.app.post('/__test_community_actions')
+async def community_action_scenario(request: Request):
+    values = await request.json()
+    if values.pop('reset_counts', False):
+        for key in community_requests: community_requests[key] = 0
+    community_fixture.update(values)
+    return {}
+
+@main.app.get('/__test_community_actions')
+async def community_action_stats(): return community_requests
+
+@main.app.middleware('http')
+async def community_action_requests(request: Request, call_next):
+    path = request.url.path
+    if request.method == 'GET' and path.startswith('/community/discussions/'):
+        community_requests['detail_reads'] += 1
+        community_requests['active_details'] += 1
+        community_requests['max_active_details'] = max(community_requests['max_active_details'], community_requests['active_details'])
+        try:
+            await asyncio.sleep(float(community_fixture['read_delay']))
+            return await call_next(request)
+        finally: community_requests['active_details'] -= 1
+    if request.method in {'POST', 'DELETE'} and (path.startswith('/community/') or path == '/feedback'):
+        community_requests['writes'] += 1
+        await asyncio.sleep(float(community_fixture['delay']))
+        if community_fixture['fail']:
+            return JSONResponse({'detail': 'Synthetic community write failure'}, status_code=503)
+        response = await call_next(request)
+        if community_fixture['fail_after_commit']:
+            return JSONResponse({'detail': 'Synthetic lost community acknowledgement'}, status_code=503)
+        return response
+    return await call_next(request)
+
+@main.app.get('/__test_community_reports')
+async def community_report_count(device_id: str):
+    from app import community_db as db
+    user = db.get_or_create_user(device_id)
+    with db._connection() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM feedback WHERE user_id=? AND category='Community report'", (user['id'],)).fetchone()
+    return {'count': row['n']}
+
 if __name__ == '__main__':
     uvicorn.run(main.app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning')

@@ -142,8 +142,24 @@ extension CommunityViewModel {
             async let companiesRequest = AlineAPI.companies()
             let (posts, companies) = try await (postsRequest, companiesRequest)
             // Fetch details to preserve the existing views' nested comment model and counts.
-            var mapped: [DiscussionPost] = []
-            for post in posts { mapped.append(DiscussionPost(detail: try await AlineAPI.discussion(post.id))) }
+            let mapped = try await withThrowingTaskGroup(of: (Int, DiscussionPost).self) { group in
+                var next = 0
+                var values = Array<DiscussionPost?>(repeating: nil, count: posts.count)
+                while next < min(4, posts.count) {
+                    let index = next; let id = posts[index].id
+                    group.addTask { (index, DiscussionPost(detail: try await AlineAPI.discussion(id))) }
+                    next += 1
+                }
+                while let (index, value) = try await group.next() {
+                    values[index] = value
+                    if next < posts.count {
+                        let position = next; let id = posts[position].id
+                        group.addTask { (position, DiscussionPost(detail: try await AlineAPI.discussion(id))) }
+                        next += 1
+                    }
+                }
+                return values.compactMap { $0 }
+            }
             return { self.posts = mapped; self.companies = companies.map(CompanyCommunity.init(dto:)) }
         }
     }
@@ -157,21 +173,204 @@ extension CommunityViewModel {
     }
 
     @discardableResult
-    func mutateBackendPost(_ id: String, label: String, operation: @escaping () async throws -> Void) -> Task<Bool, Never> {
-        BackendSession.shared.write(label) {
-            try await operation()
-            let post = DiscussionPost(detail: try await AlineAPI.discussion(id))
-            return {
-                if let i = self.posts.firstIndex(where: { $0.id == id }) {
-                    let old = self.posts[i]
-                    let oldLikedComments = Set(old.comments.flatMap { [$0] + $0.replies }.filter(\.isLiked).map(\.id))
-                    let newLikedComments = Set(post.comments.flatMap { [$0] + $0.replies }.filter(\.isLiked).map(\.id))
-                    if (!old.isLiked && post.isLiked) || !newLikedComments.subtracting(oldLikedComments).isEmpty { self.backendUpvoteCommitted() }
-                    self.posts[i] = post
+    func toggleBackendPost(_ id: String, save: Bool) -> Task<Bool, Never> {
+        guard let post = posts.first(where: { $0.id == id }) else { return Task { false } }
+        return toggleIntents.toggle(key: (save ? "save:" : "like:") + id,
+            label: save ? "Save discussion" : "Like discussion", current: save ? post.isSaved : post.isLiked,
+            apply: { value in
+                guard let i = self.posts.firstIndex(where: { $0.id == id }) else { return }
+                if save { self.posts[i].isSaved = value }
+                else {
+                    if self.posts[i].isLiked != value { self.posts[i].likesCount = max(0, self.posts[i].likesCount + (value ? 1 : -1)) }
+                    self.posts[i].isLiked = value
                 }
+            }, request: {
+                if save { return try await AlineAPI.toggleSave(discussionID: id) }
+                return try await AlineAPI.toggleLike(discussionID: id)
+            }, feedback: { if !save { self.backendUpvoteCommitted() } },
+            reconcile: { await self.reloadBackendPost(id) })
+    }
+
+    @discardableResult
+    func followBackendCompany(_ name: String) -> Task<Bool, Never> {
+        let epoch = BackendSession.shared.generation
+        let key = name.lowercased()
+        let needsMetadata = !companies.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        let task = toggleIntents.toggle(key: "follow:" + key, label: "Follow company", current: isFollowing(companyName: name),
+            apply: { value in
+                guard let i = self.companies.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+                    self.followingPreviews[key] = (epoch, value)
+                    return
+                }
+                self.followingPreviews.removeValue(forKey: key)
+                let old = self.companies[i]
+                if old.isFollowing != value {
+                    let count = max(0, (Int(old.memberCount.split(separator: " ").first ?? "0") ?? 0) + (value ? 1 : -1))
+                    self.companies[i] = CompanyCommunity(id: old.id, name: old.name, symbol: old.symbol,
+                        memberCount: "\(count) \(count == 1 ? "member" : "members")", description: old.description, isFollowing: value)
+                }
+            }, request: { try await AlineAPI.toggleFollow(company: name) },
+            reconcile: { await self.reloadFollowedCompanies(key: key) })
+        if !needsMetadata { return task }
+        return Task { @MainActor in
+            let success = await task.value
+            if success, BackendSession.shared.generation == epoch { await self.reloadFollowedCompanies(key: key) }
+            return success
+        }
+    }
+
+    private func reloadFollowedCompanies(key: String) async {
+        await BackendSession.shared.read("Load followed companies") {
+            let values = try await AlineAPI.companies().map(CompanyCommunity.init(dto:))
+            return {
+                self.companies = values
+                self.followingPreviews.removeValue(forKey: key)
             }
         }
     }
+
+    func resolvedCommentID(_ id: String) -> String { commentAliases[id] ?? id }
+
+    func localComment(postID: String, commentID: String) -> DiscussionComment? {
+        let id = resolvedCommentID(commentID)
+        guard let post = posts.first(where: { $0.id == postID }) else { return nil }
+        return post.comments.flatMap { [$0] + $0.replies }.first { $0.id == id || $0.id == commentID }
+    }
+
+    @discardableResult
+    func updateLocalComment(postID: String, commentID: String, _ change: (inout DiscussionComment) -> Void) -> Bool {
+        let id = resolvedCommentID(commentID)
+        guard let p = posts.firstIndex(where: { $0.id == postID }) else { return false }
+        for c in posts[p].comments.indices {
+            if posts[p].comments[c].id == id || posts[p].comments[c].id == commentID {
+                change(&posts[p].comments[c]); return true
+            }
+            if let r = posts[p].comments[c].replies.firstIndex(where: { $0.id == id || $0.id == commentID }) {
+                change(&posts[p].comments[c].replies[r]); return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    func likeBackendComment(postID: String, commentID: String) -> Task<Bool, Never> {
+        guard let comment = localComment(postID: postID, commentID: commentID) else { return Task { false } }
+        let stableID = commentAliases.first { $0.value == resolvedCommentID(commentID) }?.key ?? commentID
+        return toggleIntents.toggle(key: "comment-like:" + stableID, label: "Like comment", current: comment.isLiked,
+            apply: { value in
+                self.updateLocalComment(postID: postID, commentID: commentID) { current in
+                    if current.isLiked != value { current.likesCount = max(0, current.likesCount + (value ? 1 : -1)) }
+                    current.isLiked = value
+                }
+            }, request: { try await AlineAPI.toggleCommentLike(self.resolvedCommentID(commentID)) },
+            feedback: { self.backendUpvoteCommitted() }, reconcile: { await self.reloadBackendPost(postID) })
+    }
+
+    @discardableResult
+    func createBackendComment(postID: String, parentID: String?, text: String) -> Task<Bool, Never> {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let p = posts.firstIndex(where: { $0.id == postID }) else { return Task { false } }
+        if let parentID, localComment(postID: postID, commentID: parentID) == nil {
+            BackendSession.shared.report("Add reply", APIError.badStatus(404))
+            return Task { false }
+        }
+        let temporaryID = "pending-comment:" + UUID().uuidString
+        let pending = DiscussionComment(id: temporaryID, authorName: DiscussionPost.currentUserName,
+            timeAgo: "Just now", text: text, avatarImageName: DiscussionPost.currentUserAvatar)
+        if let parentID {
+            updateLocalComment(postID: postID, commentID: parentID) { $0.replies.append(pending) }
+        } else { posts[p].comments.insert(pending, at: 0) }
+        let session = BackendSession.shared
+        let epoch = session.generation
+        let write = session.write(parentID == nil ? "Add comment" : "Add reply") {
+            do {
+                let dto = try await AlineAPI.addComment(discussionID: postID, body: text,
+                    parentID: parentID.map(self.resolvedCommentID))
+                return {
+                    self.commentAliases[temporaryID] = dto.id
+                    // Preserve local likes/replies that the user added while creation was pending.
+                    self.updateLocalComment(postID: postID, commentID: temporaryID) { current in
+                        var confirmed = DiscussionComment(dto: dto)
+                        confirmed.replies = current.replies
+                        confirmed.isLiked = current.isLiked
+                        confirmed.likesCount = current.likesCount
+                        current = confirmed
+                    }
+                }
+            } catch {
+                if session.generation == epoch { self.removeLocalComment(postID: postID, commentID: temporaryID) }
+                throw error
+            }
+        }
+        return reconciliationTask(write, postID: postID, epoch: epoch)
+    }
+
+    func removeLocalComment(postID: String, commentID: String) {
+        guard let p = posts.firstIndex(where: { $0.id == postID }) else { return }
+        let id = resolvedCommentID(commentID)
+        posts[p].comments.removeAll { $0.id == id || $0.id == commentID }
+        for i in posts[p].comments.indices {
+            posts[p].comments[i].replies.removeAll { $0.id == id || $0.id == commentID }
+        }
+    }
+
+    @discardableResult
+    func deleteBackendComment(postID: String, commentID: String) -> Task<Bool, Never> {
+        guard localComment(postID: postID, commentID: commentID) != nil else { return Task { false } }
+        removeLocalComment(postID: postID, commentID: commentID)
+        let epoch = BackendSession.shared.generation
+        let write = BackendSession.shared.write("Delete comment") {
+            try await AlineAPI.deleteComment(self.resolvedCommentID(commentID))
+            return {}
+        }
+        return reconciliationTask(write, postID: postID, epoch: epoch)
+    }
+
+    @discardableResult
+    func shareBackendPost(_ id: String) -> Task<Bool, Never> {
+        guard let i = posts.firstIndex(where: { $0.id == id }) else { return Task { false } }
+        let session = BackendSession.shared
+        let epoch = session.generation
+        if shareEpoch != epoch { pendingShares = [:]; shareEpoch = epoch }
+        pendingShares[id, default: 0] += 1
+        posts[i].sharesCount += 1
+        let write = session.write("Share discussion") {
+            do {
+                let count = try await AlineAPI.share(discussionID: id)
+                return {
+                    self.pendingShares[id] = max(0, self.pendingShares[id, default: 0] - 1)
+                    if let i = self.posts.firstIndex(where: { $0.id == id }) {
+                        self.posts[i].sharesCount = count + self.pendingShares[id, default: 0]
+                    }
+                }
+            } catch {
+                if session.generation == epoch {
+                    self.pendingShares[id] = max(0, self.pendingShares[id, default: 0] - 1)
+                    if let i = self.posts.firstIndex(where: { $0.id == id }) { self.posts[i].sharesCount = max(0, self.posts[i].sharesCount - 1) }
+                }
+                throw error
+            }
+        }
+        return reconciliationTask(write, postID: id, epoch: epoch)
+    }
+
+    private func reconciliationTask(_ write: Task<Bool, Never>, postID: String, epoch: UUID) -> Task<Bool, Never> {
+        Task { @MainActor in
+            let success = await write.value
+            if !success, BackendSession.shared.generation == epoch, !Task.isCancelled { await self.reloadBackendPost(postID) }
+            return success
+        }
+    }
+
+    func reloadBackendPost(_ id: String) async {
+        await BackendSession.shared.read("Load discussion " + id) {
+            let value = DiscussionPost(detail: try await AlineAPI.discussion(id))
+            return {
+                if let i = self.posts.firstIndex(where: { $0.id == id }) { self.posts[i] = value }
+            }
+        }
+    }
+
 }
 
 extension InterviewPrepViewModel {
@@ -189,71 +388,25 @@ extension InterviewPrepViewModel {
     }
 
     @discardableResult
-    func mutateBackendQuestion(_ id: String, save: Bool) -> Task<Bool, Never> {
-        let session = BackendSession.shared
-        let epoch = session.generation
-        let key = (save ? "save:" : "upvote:") + id
-        pendingQuestionMutations = pendingQuestionMutations.filter { $0.value.generation == epoch }
-        guard pendingQuestionMutations[key] == nil,
-              let index = questions.firstIndex(where: { $0.id == id }) else { return Task { false } }
-        let before = questions[index]
-        let token = UUID()
-        pendingQuestionMutations[key] = (epoch, token)
-
-        // Publish inside the tap's animation transaction, before any network wait.
-        if save {
-            questions[index].isSaved.toggle()
-        } else {
-            questions[index].isUpvoted.toggle()
-            questions[index].upvotesCount = max(0, before.upvotesCount + (before.isUpvoted ? -1 : 1))
-        }
-
-        let write = session.write(save ? "Save interview question" : "Upvote interview question") {
-            defer {
-                if self.pendingQuestionMutations[key]?.token == token {
-                    self.pendingQuestionMutations.removeValue(forKey: key)
-                }
-            }
-            do {
-                let confirmed = save ? try await AlineAPI.toggleSave(questionID: id)
-                                     : try await AlineAPI.toggleUpvote(questionID: id)
-                return {
-                    guard let current = self.questions.firstIndex(where: { $0.id == id }) else { return }
-                    // Commit only this action. A Save acknowledgement must not overwrite
-                    // a pending Upvote (or replace the entire catalogue with a stale read).
-                    if save {
-                        self.questions[current].isSaved = confirmed
-                    } else {
-                        let optimistic = self.questions[current].isUpvoted
-                        if optimistic != confirmed {
-                            self.questions[current].upvotesCount = max(0,
-                                self.questions[current].upvotesCount + (confirmed ? 1 : -1))
-                        }
-                        self.questions[current].isUpvoted = confirmed
-                        if confirmed && !before.isUpvoted { self.backendUpvoteCommitted() }
+    func mutateBackendQuestion(_ id: String, save: Bool, target: Bool? = nil) -> Task<Bool, Never> {
+        guard let before = questions.first(where: { $0.id == id }) else { return Task { false } }
+        return toggleIntents.toggle(key: (save ? "save:" : "upvote:") + id,
+            label: save ? "Save interview question" : "Upvote interview question",
+            current: save ? before.isSaved : before.isUpvoted, target: target,
+            apply: { value in
+                guard let i = self.questions.firstIndex(where: { $0.id == id }) else { return }
+                if save { self.questions[i].isSaved = value }
+                else {
+                    if self.questions[i].isUpvoted != value {
+                        self.questions[i].upvotesCount = max(0, self.questions[i].upvotesCount + (value ? 1 : -1))
                     }
+                    self.questions[i].isUpvoted = value
                 }
-            } catch {
-                if session.generation == epoch,
-                   let current = self.questions.firstIndex(where: { $0.id == id }) {
-                    if save { self.questions[current].isSaved = before.isSaved }
-                    else {
-                        self.questions[current].isUpvoted = before.isUpvoted
-                        self.questions[current].upvotesCount = before.upvotesCount
-                    }
-                }
-                throw error
-            }
-        }
-        return Task { @MainActor [weak self] in
-            let succeeded = await write.value
-            // A lost response can follow a committed toggle. Reconcile with a safe GET;
-            // never replay a toggle POST, which could undo the user's original action.
-            if !succeeded, session.generation == epoch, !Task.isCancelled {
-                await self?.loadBackend()
-            }
-            return succeeded
-        }
+            }, request: {
+                if save { return try await AlineAPI.toggleSave(questionID: id) }
+                return try await AlineAPI.toggleUpvote(questionID: id)
+            }, feedback: { if !save { self.backendUpvoteCommitted() } },
+            reconcile: { await self.loadBackend() })
     }
 
 }

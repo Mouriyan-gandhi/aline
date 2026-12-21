@@ -182,3 +182,14 @@ User reported results extending sideways and navigation inaccessible. Reproduced
 ## Interview Save/Upvote immediate feedback (2026-12-21)
 
 Live logs showed successful toggle POSTs followed by full-bank GETs, with approximately 4–5 seconds between acknowledgement and the refresh. Client now updates saved/upvoted state immediately, suppresses duplicate in-flight toggles per question/action, reconciles the server boolean on success without a bank reload, and rolls back plus safely reads after failure/lost response. No automatic toggle replay. Account-generation/token guards isolate late responses. No app view/style/copy/navigation or production backend changes. Focused delayed/failure Swift HTTP tests passed along with existing viewmodel/request-state suites and iOS services/models/viewmodels typecheck. Rebuild Aline Cloud with Cmd-R. Details: Interview-actions-fix.md.
+
+
+## Community/Interview responsive and reversible actions (2026-12-21)
+
+The user reported that the prior pending-request guard prevented a second tap from reversing Interview Save/Upvote. A shared ToggleIntentCoordinator now preserves every tap’s latest desired state, updates immediately, coalesces opposing intents where possible and serializes confirmed toggles until the latest state is reached. Ambiguous/failed POSTs are safely read back, never replayed automatically. Applied to Interview Save/Upvote, Community post Save/Like, comment/reply Like and Follow.
+
+Comments/replies and deletion are optimistic, with confirmed-ID aliasing, failure recovery and no success-path detail GET. Shares update immediately, preserve pending counts and are wired at both discussion header/footer. Initial discussion details load at most four concurrently in original feed order; comments match the existing newest-first label. Publish/Submit/Send show progress inside unchanged button bounds. Duplicate-question “Upvote Existing” ensures a vote instead of toggling it off.
+
+User explicitly approved report wiring and accurate confirmation. Report Comment/Reply now persist private feedback (category Community report) and show confirmed success/failure; no moderator/review-time promise remains. Manual team triage is required; no email/Slack automation.
+
+Focused Interview and Community HTTP suites, existing viewmodel/request-state/AI checks and iOS models/services/viewmodels callback typecheck passed; edited UI parses. Original company/topic grid source unchanged, prior layout constraints retained. Physical iPhone taps/share-sheet/keyboard/navigation acceptance remains with the user. Rebuild Aline Cloud with Cmd-R. Runtime backend/API/schema unchanged, so no Render redeploy needed. Full details: Community-interview-button-audit.md.
