@@ -11,6 +11,7 @@ public struct MainAppView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var backendIsRefreshing = false
+    @State private var opportunityPreparation = OpportunityPreparation()
     @State private var isSplashActive: Bool
     /// Which auth form is open from the welcome screen (nil = welcome screen itself)
     @State private var authEntry: AuthenticationView.AuthMode? = nil
@@ -38,18 +39,61 @@ public struct MainAppView: View {
         backendIsRefreshing = true
         let refreshGeneration = BackendSession.shared.generation
         defer { if refreshGeneration == BackendSession.shared.generation { backendIsRefreshing = false } }
-        await profileViewModel.loadBackend()
-        guard refreshGeneration == BackendSession.shared.generation, navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding else { return }
+        let attempt = navViewModel.isPreparingOpportunities ? opportunityPreparation.begin() : nil
+        let profileLoaded = await profileViewModel.loadBackend()
+        guard refreshGeneration == BackendSession.shared.generation, !Task.isCancelled,
+              navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding else { return }
         resumeViewModel.sourceProfile = profileViewModel.profile
         resumeViewModel.sourceAchievements = profileViewModel.achievements
-        async let jobs: Void = discoverViewModel.loadBackend(profile: profileViewModel.profile, preferences: profileViewModel.preferences, achievements: profileViewModel.achievements)
-        async let community: Void = communityViewModel.loadBackend()
-        async let questions: Void = prepViewModel.loadBackend()
-        async let resumes: Void = resumeViewModel.loadBackend()
-        _ = await (jobs, community, questions, resumes)
+        if let attempt {
+            guard profileLoaded else {
+                opportunityPreparation.fail(attempt: attempt, message: "We couldn’t load your profile. Check your connection and try again.")
+                return
+            }
+            opportunityPreparation.advance(.profile, attempt: attempt)
+            let loaded = await discoverViewModel.loadBackend(
+                profile: profileViewModel.profile, preferences: profileViewModel.preferences,
+                achievements: profileViewModel.achievements,
+                onProgress: { stage in
+                    guard refreshGeneration == BackendSession.shared.generation else { return }
+                    opportunityPreparation.advance(stage, attempt: attempt)
+                }, onJobsReceived: { cards in
+                    guard refreshGeneration == BackendSession.shared.generation else { return }
+                    opportunityPreparation.receive(cards, attempt: attempt)
+                })
+            guard refreshGeneration == BackendSession.shared.generation, !Task.isCancelled,
+                  navViewModel.isAuthenticated && navViewModel.hasCompletedOnboarding else { return }
+            guard loaded else {
+                opportunityPreparation.fail(attempt: attempt, message: "We couldn’t load your opportunities. Check your connection and try again.")
+                return
+            }
+            opportunityPreparation.complete(attempt: attempt)
+            // Let the real completion animate to 100% and show the merged card.
+            // This delay never decides whether the request succeeded.
+            do { try await Task.sleep(for: .milliseconds(1100)) } catch { return }
+            guard refreshGeneration == BackendSession.shared.generation, !Task.isCancelled,
+                  opportunityPreparation.attempt == attempt, navViewModel.isAuthenticated else { return }
+            withAnimation(.easeInOut(duration: 0.5)) {
+                navViewModel.finishOpportunityPreparation()
+            }
+            await refreshSecondaryBackend()
+        } else {
+            async let jobs: Bool = discoverViewModel.loadBackend(profile: profileViewModel.profile, preferences: profileViewModel.preferences, achievements: profileViewModel.achievements)
+            async let secondary: Void = refreshSecondaryBackend()
+            _ = await (jobs, secondary)
+        }
+        guard refreshGeneration == BackendSession.shared.generation, !Task.isCancelled else { return }
         await navViewModel.loadBackendNotifications()
         await PushRegistration.shared.synchronize(alertsEnabled: profileViewModel.preferences.alertsEnabled)
         processPendingPush()
+    }
+
+    @MainActor
+    private func refreshSecondaryBackend() async {
+        async let community: Void = communityViewModel.loadBackend()
+        async let questions: Void = prepViewModel.loadBackend()
+        async let resumes: Void = resumeViewModel.loadBackend()
+        _ = await (community, questions, resumes)
     }
 
     @MainActor
@@ -121,6 +165,12 @@ public struct MainAppView: View {
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .zIndex(5)
                 }
+            } else if navViewModel.isPreparingOpportunities {
+                OpportunityPreparationView(state: opportunityPreparation) {
+                    Task { await refreshBackend() }
+                }
+                .transition(.opacity)
+                .zIndex(4)
             } else if !navViewModel.hasCompletedOnboarding {
                 OnboardingFlowView(navViewModel: navViewModel)
                     .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -179,6 +229,7 @@ public struct MainAppView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .backendSessionDidReset)) { _ in
             backendIsRefreshing = false
+            opportunityPreparation.reset()
             discoverViewModel.opportunities = []
             discoverViewModel.selectedOpportunity = nil
             resumeViewModel.sourceProfile = .empty

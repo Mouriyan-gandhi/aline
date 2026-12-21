@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>ALINE_API_BASE_URL</key>
+	<string>$(ALINE_API_BASE_URL)</string>
 	<key>ALINE_APNS_ENVIRONMENT</key>
 	<string>sandbox</string>
 	<key>ALINE_EMAIL_CODES_READY</key>

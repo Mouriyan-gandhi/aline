@@ -46,6 +46,8 @@
 		A20000000000000000000001 /* PushRegistration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* PushRegistration.swift */; };
 		A21000000000000000000001 /* CertificateAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000002 /* CertificateAnalysis.swift */; };
 		A22000000000000000000001 /* CompanyIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A22000000000000000000002 /* CompanyIdentity.swift */; };
+		A23000000000000000000001 /* OpportunityPreparation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23000000000000000000002 /* OpportunityPreparation.swift */; };
+		A24000000000000000000001 /* OpportunityPreparationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A24000000000000000000002 /* OpportunityPreparationView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -89,6 +91,8 @@
 		A20000000000000000000002 /* PushRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRegistration.swift; sourceTree = "<group>"; };
 		A21000000000000000000002 /* CertificateAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CertificateAnalysis.swift; sourceTree = "<group>"; };
 		A22000000000000000000002 /* CompanyIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyIdentity.swift; sourceTree = "<group>"; };
+		A23000000000000000000002 /* OpportunityPreparation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpportunityPreparation.swift; sourceTree = "<group>"; };
+		A24000000000000000000002 /* OpportunityPreparationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpportunityPreparationView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -169,6 +173,7 @@
 			isa = PBXGroup;
 			children = (
 				8E96005F78244F4991577EE9 /* OnboardingFlowView.swift */,
+				A24000000000000000000002 /* OpportunityPreparationView.swift */,
 			);
 			path = Onboarding;
 			sourceTree = "<group>";
@@ -258,6 +263,7 @@
 				A18000000000000000000002 /* OnDeviceAI.swift */,
 				A19000000000000000000002 /* ResumeAnalysis.swift */,
 				A22000000000000000000002 /* CompanyIdentity.swift */,
+				A23000000000000000000002 /* OpportunityPreparation.swift */,
 				A21000000000000000000002 /* CertificateAnalysis.swift */,
 				A20000000000000000000002 /* PushRegistration.swift */,
 				445B899C395310A96C479049 /* TapInputDiagnostics.swift */,
@@ -361,6 +367,8 @@
 				A18000000000000000000001 /* OnDeviceAI.swift in Sources */,
 				A19000000000000000000001 /* ResumeAnalysis.swift in Sources */,
 				A22000000000000000000001 /* CompanyIdentity.swift in Sources */,
+				A24000000000000000000001 /* OpportunityPreparationView.swift in Sources */,
+				A23000000000000000000001 /* OpportunityPreparation.swift in Sources */,
 				A21000000000000000000001 /* CertificateAnalysis.swift in Sources */,
 				A20000000000000000000001 /* PushRegistration.swift in Sources */,
 				A6F419E9145FDEE8873EB07F /* SkillVocabulary.swift in Sources */,

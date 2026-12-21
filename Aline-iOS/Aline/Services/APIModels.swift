@@ -221,6 +221,10 @@ struct InterviewQuestionDTO: Decodable {
     let savedByMe: Bool
     let isMine: Bool
     let createdAt: String
+    let sourceId: String?
+    let sourceUrl: String?
+    let sourceRevision: String?
+    let sourceLicense: String?
 }
 
 struct CreateQuestionRequest: Encodable {

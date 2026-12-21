@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 
 @main
 struct OnDeviceAISmoke {
@@ -53,6 +54,43 @@ struct OnDeviceAISmoke {
             vm.sessionChatMessages = []
             try await Task.sleep(nanoseconds: 70_000_000)
             precondition(vm.sessionChatMessages.isEmpty && !vm.isGeneratingAI)
+            // Audit temporary unavailability followed by recovery using the real view model.
+            vm.activeResume = document
+            vm.sessionChatMessages = []
+            OnDeviceAI.testGenerator = { _, _ in
+                throw OnDeviceAI.AIError.unavailable("Synthetic model temporarily not ready")
+            }
+            vm.selectTextForAI(key: "summary", text: document.summary)
+            vm.userAIInstruction = "Make the wording clearer"
+            vm.requestAISuggestion()
+            while vm.isGeneratingAI { try await Task.sleep(nanoseconds: 1_000_000) }
+            precondition(vm.activeResume.summary == document.summary)
+            precondition(vm.sessionChatMessages.last?.text.contains("Synthetic model temporarily not ready") == true)
+            OnDeviceAI.testGenerator = { _, _ in
+                #"{"targetKey":"summary","rewrite":"Developed an API serving 50 users.","explanation":"Clearer wording."}"#
+            }
+            vm.selectTextForAI(key: "summary", text: document.summary)
+            vm.userAIInstruction = "Make the wording clearer"
+            vm.requestAISuggestion()
+            while vm.isGeneratingAI { try await Task.sleep(nanoseconds: 1_000_000) }
+            precondition(vm.sessionChatMessages.last?.suggestedRewrite == "Developed an API serving 50 users.")
+            precondition(vm.activeResume.summary == document.summary, "Recovery must still require explicit Apply")
+            OnDeviceAI.testGenerator = { _, _ in return "malformed synthetic response" }
+            vm.selectTextForAI(key: "summary", text: document.summary)
+            vm.userAIInstruction = "Improve wording"
+            vm.requestAISuggestion()
+            while vm.isGeneratingAI { try await Task.sleep(nanoseconds: 1_000_000) }
+            precondition(vm.sessionChatMessages.last?.text == OnDeviceAI.AIError.invalidReply.localizedDescription,
+                         "Invalid responses must describe the unusable reply without claiming AI is unavailable")
+            let busy = OnDeviceAI.generationFailure(for: LanguageModelSession.Error.concurrentRequests)
+            precondition(busy.localizedDescription.contains("still running"))
+            let missingAssets = OnDeviceAI.generationFailure(for: SystemLanguageModel.Error.assetsUnavailable(.init(debugDescription: "Synthetic unavailable assets")))
+            if case .unavailable = missingAssets {} else { fatalError("Missing model assets must remain an availability error") }
+            let unknown = OnDeviceAI.generationFailure(for: NSError(domain: "SyntheticModelService", code: 99))
+            if case .requestFailed = unknown {} else { fatalError("Unknown failures must not invent a model-download cause") }
+            precondition(OnDeviceAI.generationFailure(for: OnDeviceAI.AIError.unsupportedFacts).localizedDescription == OnDeviceAI.AIError.unsupportedFacts.localizedDescription)
+            precondition(vm.activeResume.summary == document.summary)
+            print("PASS: temporary model failure recovers on the next request; failed/invalid results preserve the resume. Error messages distinguish unusable replies, busy sessions, missing assets, rejected facts and unknown failures.")
             let prep = InterviewPrepViewModel()
             let saved = await prep.addQuestion(questionText: "Explain indexing", topic: .dbms, company: "", role: "", hint: nil, approach: nil, answer: nil).value
             precondition(saved)

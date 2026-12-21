@@ -26,6 +26,7 @@ from app.community_db import (
 from app.recommend import UserFeatures, recommend
 from app.community_db import init_db as init_community_db
 from app.demo_questions import seed_demo_questions
+from app.interview_catalog import seed_interview_catalog
 from app.companies import COMPANIES, NEEDS_REVIEW
 from app.feedback import router as feedback_router
 from app.files import router as files_router
@@ -34,6 +35,7 @@ from app.job_enrich import enrich
 from app.profile import router as profile_router
 from app.resumes import router as resumes_router
 from app.schemas import Job
+from app.job_feed_store import load_completed_feed, save_completed_feed
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("aline")
@@ -121,11 +123,9 @@ class JobsCache:
         self.feed_lock = None  # created on the serving event loop, not during import
         self.feed_version = None
         self.feed_gzip = None
-        # Lets a request that arrives while the very first scrape is still in flight
-        # (e.g. right after startup) actually wait for it, instead of racing it and
-        # returning an empty list — the bug that shipped first: 0 jobs within 10ms of the
-        # startup scrape still running.
-        self.ready_event = asyncio.Event()
+        # Initial requests wait for a completed, durable catalog. No per-company
+        # startup batch is published as if it were the whole feed.
+        self._ready_event = None  # bind lazily to the serving event loop
         # Per-company last-known-good jobs + consecutive failure count — see
         # MAX_CONSECUTIVE_FAILURES and refresh_cache's merge logic below.
         self.company_jobs: dict[tuple, list[Job]] = {}
@@ -135,6 +135,12 @@ class JobsCache:
         # from "those companies just have zero open jobs right now."
         self.companies_degraded: list[str] = []
 
+    @property
+    def ready_event(self):
+        if self._ready_event is None:
+            self._ready_event = asyncio.Event()
+        return self._ready_event
+
     def is_stale(self) -> bool:
         return (time.time() - self.last_refreshed) > CACHE_TTL_SECONDS
 
@@ -142,19 +148,24 @@ class JobsCache:
 cache = JobsCache()
 
 
-def publish_initial_jobs(jobs: list[Job]) -> None:
-    """Make the initial feed usable before the slowest company finishes its scrape.
-
-    Warm refreshes retain the previous complete snapshot until the normal final merge.
-    Only newly arrived jobs are enriched; stable IDs prevent duplicates between batches.
-    """
-    if cache.last_refreshed != 0:
+async def restore_completed_feed():
+    try:
+        saved = await run_in_threadpool(load_completed_feed)
+    except Exception:
+        logger.exception("Unable to restore completed job feed")
         return
-    for job in jobs:
-        cache.jobs_by_id[job.id] = enrich(job)
-    if cache.jobs_by_id:
-        cache.jobs = list(cache.jobs_by_id.values())
-        cache.ready_event.set()
+    if saved is None:
+        return
+    company_jobs, failures, completed_at = saved
+    current_keys = {_company_key(company) for company in COMPANIES}
+    cache.company_jobs = {key: jobs for key, jobs in company_jobs.items() if key in current_keys}
+    cache.company_fail_streak = {key: count for key, count in failures.items() if key in current_keys}
+    cache.jobs_by_id = {job.id: job for jobs in cache.company_jobs.values() for job in jobs}
+    cache.jobs = list(cache.jobs_by_id.values())
+    cache.last_refreshed = completed_at
+    cache.companies_degraded = sorted({key[0] for key, count in cache.company_fail_streak.items() if count})
+    cache.ready_event.set()
+    logger.info("Restored completed job feed: %d jobs", len(cache.jobs))
 
 
 async def scrape_all() -> dict[tuple, tuple[list[Job], bool]]:
@@ -182,7 +193,6 @@ async def scrape_all() -> dict[tuple, tuple[list[Job], bool]]:
         async with sem, total:
             try:
                 jobs = await adapter(company, client)
-                publish_initial_jobs(jobs)
                 return key, jobs, True
             except Exception as exc:  # noqa: BLE001 — one bad source shouldn't break the rest
                 logger.warning("Scrape failed for %s (%s): %s", company["name"], company["platform"], exc)
@@ -198,26 +208,30 @@ async def refresh_cache():
     if cache.refreshing:
         return
     cache.refreshing = True
-    if not cache.jobs:
+    if cache.last_refreshed == 0:
         cache.ready_event.clear()
     started = time.time()
     try:
         results = await scrape_all()
+        if not results or not any(ok for _, ok in results.values()):
+            raise RuntimeError("No company source completed successfully")
+        company_jobs = dict(cache.company_jobs)
+        fail_streak = dict(cache.company_fail_streak)
         degraded: list[str] = []
         current_keys = {_company_key(c) for c in COMPANIES}
         name_by_key = {_company_key(c): c["name"] for c in COMPANIES}
 
         for key, (jobs, ok) in results.items():
             if ok:
-                cache.company_jobs[key] = jobs
-                cache.company_fail_streak[key] = 0
+                company_jobs[key] = jobs
+                fail_streak[key] = 0
             else:
-                streak = cache.company_fail_streak.get(key, 0) + 1
-                cache.company_fail_streak[key] = streak
+                streak = fail_streak.get(key, 0) + 1
+                fail_streak[key] = streak
                 if streak > MAX_CONSECUTIVE_FAILURES:
                     # Genuinely treat as gone only after repeated failures — a real signal the
                     # source is down/discontinued, not a one-off blip.
-                    cache.company_jobs[key] = []
+                    company_jobs[key] = []
                 else:
                     # Keep the prior cycle's jobs as-is; this company's contribution to /jobs
                     # doesn't change just because this one cycle's fetch failed.
@@ -225,15 +239,21 @@ async def refresh_cache():
 
         # Drop any company no longer in the registry (e.g. removed from companies.py) so its
         # stale jobs don't linger in the cache forever.
-        for stale_key in list(cache.company_jobs.keys()):
+        for stale_key in list(company_jobs.keys()):
             if stale_key not in current_keys:
-                del cache.company_jobs[stale_key]
-                cache.company_fail_streak.pop(stale_key, None)
+                del company_jobs[stale_key]
+                fail_streak.pop(stale_key, None)
 
-        cache.jobs = [enrich(job) for jobs in cache.company_jobs.values() for job in jobs]
-        cache.jobs_by_id = {job.id: job for job in cache.jobs}
+        enriched = {key: [enrich(job) for job in jobs] for key, jobs in company_jobs.items()}
+        completed_at = time.time()
+        # Persist before publication. Failures keep the previous complete feed intact.
+        await run_in_threadpool(save_completed_feed, enriched, fail_streak, completed_at)
+        cache.company_jobs = enriched
+        cache.company_fail_streak = fail_streak
+        cache.jobs_by_id = {job.id: job for jobs in enriched.values() for job in jobs}
+        cache.jobs = list(cache.jobs_by_id.values())
         cache.companies_degraded = degraded
-        cache.last_refreshed = time.time()
+        cache.last_refreshed = completed_at
         cache.last_error = None
         cache.ready_event.set()
         logger.info(
@@ -252,9 +272,13 @@ async def refresh_cache():
 @app.on_event("startup")
 async def on_startup():
     init_community_db()
+    imported = seed_interview_catalog()
+    if imported:
+        logger.info("Imported %d attributed interview practice exercises", imported)
     seeded = seed_demo_questions()
     if seeded:
         logger.info("Seeded %d DEMO interview questions (set SEED_DEMO_QUESTIONS=0 to stop)", seeded)
+    await restore_completed_feed()
     asyncio.create_task(refresh_cache())
     if os.environ.get("RENDER"):
         app.state.feed_task = asyncio.create_task(run_feed_scheduler())
@@ -307,6 +331,8 @@ async def companies_status():
         "by_platform": _count_by_platform(COMPANIES),
         "cache_last_refreshed": cache.last_refreshed,
         "cache_job_count": len(cache.jobs),
+        "cache_complete": cache.last_refreshed > 0,
+        "cache_refreshing": cache.refreshing,
         "cache_last_error": cache.last_error,
         # Companies whose last scrape failed but whose jobs are still being shown from a
         # prior successful cycle (see MAX_CONSECUTIVE_FAILURES) — a scraper problem should be
@@ -342,7 +368,7 @@ async def get_jobs(request: Request, response: Response):
     arrives while the very first scrape is still in flight), this actually waits for it
     rather than racing it and returning an empty list.
     """
-    if not cache.jobs:
+    if cache.last_refreshed == 0:
         if not cache.refreshing:
             asyncio.create_task(refresh_cache())
         try:
@@ -462,7 +488,7 @@ def _user_features(device_id: str) -> UserFeatures:
 async def get_recommendations(device_id: str) -> RecommendationsResponse:
     """Every job in the feed scored for this user (see app/recommend.py), best first, with
     "Not relevant" jobs left out. Waits for the first scrape on a cold start, like /jobs."""
-    if not cache.jobs:
+    if cache.last_refreshed == 0:
         if not cache.refreshing:
             asyncio.create_task(refresh_cache())
         try:

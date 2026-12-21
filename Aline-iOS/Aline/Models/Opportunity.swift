@@ -58,9 +58,9 @@ public extension Opportunity {
     }
 
     // Dynamic Match Score Badging Colors
-    // > 85: Green | 60-85: Yellow | < 60: Red
+    // >= 80: Green | 60-79: Yellow | < 60: Red
     var matchBadgeForegroundColor: Color {
-        if matchScore > 85 {
+        if matchScore >= 80 {
             return Color(red: 0.12, green: 0.58, blue: 0.30)
         } else if matchScore >= 60 {
             return Color(red: 0.70, green: 0.48, blue: 0.05)
@@ -70,7 +70,7 @@ public extension Opportunity {
     }
 
     var matchBadgeBackgroundColor: Color {
-        if matchScore > 85 {
+        if matchScore >= 80 {
             return Color(red: 0.88, green: 0.96, blue: 0.90)
         } else if matchScore >= 60 {
             return Color(red: 0.99, green: 0.95, blue: 0.80)

@@ -4,10 +4,10 @@ import FoundationModels
 @MainActor
 enum OnDeviceAI {
     enum AIError: LocalizedError {
-        case unavailable(String), invalidReply, unsupportedFacts
+        case unavailable(String), requestFailed(String), invalidReply, unsupportedFacts
         var errorDescription: String? {
             switch self {
-            case .unavailable(let reason): return reason
+            case .unavailable(let reason), .requestFailed(let reason): return reason
             case .invalidReply: return "The AI reply couldn’t be used. Please try again."
             case .unsupportedFacts: return "The suggested rewrite added a metric or skill that wasn’t in the original point. Please try a wording-only request."
             }
@@ -25,7 +25,7 @@ enum OnDeviceAI {
         case .available: break
         case .unavailable(.deviceNotEligible): throw AIError.unavailable("This device doesn’t support Apple’s on-device AI. Your saved resume is unchanged.")
         case .unavailable(.appleIntelligenceNotEnabled): throw AIError.unavailable("Enable Apple Intelligence in Settings to use on-device AI.")
-        case .unavailable(.modelNotReady): throw AIError.unavailable("The on-device model isn’t ready. Allow Apple Intelligence to finish downloading its model, then try again.")
+        case .unavailable(.modelNotReady): throw AIError.unavailable("Apple’s on-device AI isn’t ready yet. It may still be downloading or preparing its model. Try again shortly.")
         case .unavailable: throw AIError.unavailable("The on-device AI model is currently unavailable.")
         }
         try Task.checkCancellation()
@@ -40,12 +40,48 @@ enum OnDeviceAI {
             let failure = error as NSError
             NSLog("Aline model service error: %@ (%ld)", failure.domain, failure.code)
             #endif
-            throw AIError.unavailable("Apple’s on-device model couldn’t complete this request. Check Apple Intelligence model downloads and try again on your iPhone. Your saved resume is unchanged.")
+            throw generationFailure(for: error)
         }
         try Task.checkCancellation()
         let text = reply.content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw AIError.invalidReply }
         return text
+    }
+
+    /// Report only a known unavailable condition as unavailable. Generation errors
+    /// can also be context limits, busy sessions, refusals, or unsupported input.
+    static func generationFailure(for error: Error) -> AIError {
+        if let error = error as? AIError { return error }
+        if let error = error as? SystemLanguageModel.Error {
+            switch error {
+            case .assetsUnavailable:
+                return .unavailable("Apple’s on-device model isn’t ready. Allow it to finish preparing and try again.")
+            }
+        }
+        if let error = error as? LanguageModelSession.Error {
+            switch error {
+            case .concurrentRequests:
+                return .requestFailed("Another AI request is still running. Please wait and try again.")
+            case .transcriptMutationWhileResponding:
+                return .requestFailed("The AI request was interrupted. Please try again.")
+            }
+        }
+        if let error = error as? LanguageModelError {
+            switch error {
+            case .contextSizeExceeded:
+                return .requestFailed("This request is too long for the on-device model. Select a shorter point and try again.")
+            case .rateLimited:
+                return .requestFailed("Too many AI requests were made. Wait a moment and try again.")
+            case .timeout:
+                return .requestFailed("The AI request took too long. Please try again.")
+            case .unsupportedLanguageOrLocale:
+                return .requestFailed("This language or region isn’t supported by the on-device model.")
+            case .guardrailViolation, .refusal:
+                return .requestFailed("The on-device model couldn’t help with this request. Try a different wording-only instruction.")
+            default: break
+            }
+        }
+        return .requestFailed("The AI request couldn’t finish. Please try again. Your saved resume is unchanged.")
     }
 
     struct Rewrite: Codable {
@@ -85,7 +121,7 @@ enum OnDeviceAI {
         return rewrite
     }
     static func rewrite(original: String, key: String, instruction: String) async throws -> Rewrite {
-        guard original.count <= 3000 else { throw AIError.unavailable("This point is too long for the on-device model. Split it into shorter factual bullets before optimising it.") }
+        guard original.count <= 3000 else { throw AIError.requestFailed("This point is too long for the on-device model. Split it into shorter factual bullets before optimising it.") }
         let input = try encoded(["original": original, "targetKey": key, "request": String(instruction.prefix(1000))])
         let reply = try await generate(instructions: resumeInstructions + "\nReturn only JSON with string fields targetKey, rewrite and explanation. Keep targetKey unchanged.", input: input)
         return try validated(decode(Rewrite.self, from: reply), original: original, key: key)

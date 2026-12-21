@@ -39,6 +39,7 @@ public final class AppNavigationViewModel: ObservableObject {
     private let usesPreviewOverrides: Bool
     @Published public var currentTab: AppTab = .discover
     @Published public var isAuthenticated: Bool
+    @Published var isPreparingOpportunities = false
     @Published public var hasCompletedOnboarding: Bool
     /// Counts sign-ins, new accounts and finished onboarding; the app plays a success haptic on each
     @Published public private(set) var successFeedback: Int = 0
@@ -139,7 +140,7 @@ public final class AppNavigationViewModel: ObservableObject {
 
     private func clearPrivateCache() {
         let defaults = UserDefaults.standard
-        for key in ["isAuthenticated", "hasCompletedOnboarding", "signedInAccountID", "userFullName", "userEmail", "userPhone", "userPassword", "savedLastVisitedQuestionSession", "appliedOpportunityTimestamps", "likedOpportunityIDs", "unlikedSampleOpportunityIDs", "savedUserProfile", "savedUserAchievements", "preferredLocations", "openToAnyLocation", "userLocation", "userBio", "userEducation", "userInstitution", "userGraduationYear", "userLinkedIn", "userGitHub", "userPortfolio"] {
+        for key in ["isAuthenticated", "hasCompletedOnboarding", "signedInAccountID", "userFullName", "userEmail", "userPhone", "userPassword", "savedLastVisitedQuestionSession", "pendingOpportunityPreparationAccount", "appliedOpportunityTimestamps", "likedOpportunityIDs", "unlikedSampleOpportunityIDs", "savedUserProfile", "savedUserAchievements", "preferredLocations", "openToAnyLocation", "userLocation", "userBio", "userEducation", "userInstitution", "userGraduationYear", "userLinkedIn", "userGitHub", "userPortfolio"] {
             defaults.removeObject(forKey: key)
         }
         currentUserFullName = ""
@@ -182,6 +183,12 @@ public final class AppNavigationViewModel: ObservableObject {
             defaults.set(preferences.isOpenToAnyLocation, forKey: PreferredLocations.anyKey)
         }
         hasCompletedOnboarding = dto.onboardingCompleted == true
+        // Every authenticated entry starts with fresh view models. Keep Discover hidden
+        // until its job array is ready, including returning sign-ins and app restoration.
+        isPreparingOpportunities = hasCompletedOnboarding
+        if isPreparingOpportunities {
+            defaults.set(session.user.id, forKey: "pendingOpportunityPreparationAccount")
+        }
         defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding")
         defaults.set(true, forKey: "isAuthenticated")
         currentTab = .discover
@@ -202,9 +209,20 @@ public final class AppNavigationViewModel: ObservableObject {
         UserDefaults.standard.set(openToAnyLocation, forKey: PreferredLocations.anyKey)
         // Always land on the Discover dashboard, not whichever tab was open before signing out
         self.currentTab = .discover
+        if let account = AuthSessionStorage.shared.read()?.user.id {
+            UserDefaults.standard.set(account, forKey: "pendingOpportunityPreparationAccount")
+        }
+        self.isPreparingOpportunities = true
         self.hasCompletedOnboarding = true
         UserDefaults.standard.set(true, forKey: "hasCompletedOnboarding")
         successFeedback += 1
+    }
+
+    func finishOpportunityPreparation() {
+        isPreparingOpportunities = false
+        if UserDefaults.standard.string(forKey: "pendingOpportunityPreparationAccount") == AuthSessionStorage.shared.read()?.user.id {
+            UserDefaults.standard.removeObject(forKey: "pendingOpportunityPreparationAccount")
+        }
     }
 
     public func signOut() {
@@ -218,6 +236,7 @@ public final class AppNavigationViewModel: ObservableObject {
         clearPrivateCache()
         NotificationCenter.default.post(name: .backendSessionDidReset, object: nil)
         self.isAuthenticated = false
+        self.isPreparingOpportunities = false
         self.hasCompletedOnboarding = false
         if let oldToken { Task { await SupabaseAuth.shared.revoke(oldToken) } }
     }
@@ -247,6 +266,7 @@ public final class AppNavigationViewModel: ObservableObject {
                 DeviceIdentity.reset()
                 BackendSession.shared.invalidate()
                 NotificationCenter.default.post(name: .backendSessionDidReset, object: nil)
+                self.isPreparingOpportunities = false
                 self.hasCompletedOnboarding = false
                 self.isAuthenticated = false
             }
@@ -819,7 +839,7 @@ public final class ResumeViewModel: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled, aiRequest == requestID, BackendSession.shared.generation == epoch else { return }
-                sessionChatMessages.append(AIChatMessage(sender: .ai, text: "AI unavailable: " + error.localizedDescription))
+                sessionChatMessages.append(AIChatMessage(sender: .ai, text: error.localizedDescription))
             }
         }
     }
@@ -876,7 +896,7 @@ public final class ResumeViewModel: ObservableObject {
                 sessionChatMessages.append(reply)
             } catch {
                 guard !Task.isCancelled, aiRequest == requestID, BackendSession.shared.generation == epoch else { return }
-                sessionChatMessages.append(AIChatMessage(sender: .ai, text: "AI unavailable: " + error.localizedDescription))
+                sessionChatMessages.append(AIChatMessage(sender: .ai, text: error.localizedDescription))
             }
         }
     }
@@ -1063,6 +1083,12 @@ public final class ResumeViewModel: ObservableObject {
 @MainActor
 public final class CommunityViewModel: ObservableObject {
     func backendUpvoteCommitted() { upvoteFeedback += 1 }
+    let toggleIntents = ToggleIntentCoordinator()
+    var commentAliases: [String: String] = [:]
+    var pendingShares: [String: Int] = [:]
+    var shareEpoch: UUID?
+    var pendingReports: [String: Task<Bool, Never>] = [:]
+    @Published var followingPreviews: [String: (epoch: UUID, value: Bool)] = [:]
     public enum CommunitySubFeed: String, CaseIterable {
         case forYou = "For You"
         case following = "Following"
@@ -1115,59 +1141,70 @@ public final class CommunityViewModel: ObservableObject {
     }
 
     public var postsForFollowedCompanies: [DiscussionPost] {
-        let followedNames = Set(followedCompanies.map { $0.name.lowercased() })
-        return filteredPosts.filter { post in
-            guard let comp = post.companyName?.lowercased() else { return false }
-            return followedNames.contains(comp)
-        }
+        filteredPosts.filter { isFollowing(companyName: $0.companyName) }
     }
 
-    public func toggleFollowCompany(name: String) {
-        BackendSession.shared.write("Follow company") {
-            _ = try await AlineAPI.toggleFollow(company: name)
-            let values = try await AlineAPI.companies().map(CompanyCommunity.init(dto:))
-            return { self.companies = values }
-        }
+    @discardableResult
+    public func toggleFollowCompany(name: String) -> Task<Bool, Never> {
+        followBackendCompany(name)
     }
 
     public func isFollowing(companyName: String?) -> Bool {
         guard let name = companyName, !name.isEmpty else { return false }
+        if let preview = followingPreviews[name.lowercased()], preview.epoch == BackendSession.shared.generation { return preview.value }
         return companies.first(where: { $0.name.lowercased() == name.lowercased() })?.isFollowing ?? false
     }
 
-    public func toggleLike(for postId: String) {
-        mutateBackendPost(postId, label: "Like discussion") { _ = try await AlineAPI.toggleLike(discussionID: postId) }
-    }
+    @discardableResult
+    public func toggleLike(for postId: String) -> Task<Bool, Never> { toggleBackendPost(postId, save: false) }
 
-    /// Counts upvotes on posts, comments and replies (not removals); the app plays a medium tap on each
+    /// Counts confirmed upvotes on posts, comments and replies, excluding removals.
     @Published public private(set) var upvoteFeedback: Int = 0
 
-    public func toggleSave(for postId: String) {
-        mutateBackendPost(postId, label: "Save discussion") { _ = try await AlineAPI.toggleSave(discussionID: postId) }
-    }
+    @discardableResult
+    public func toggleSave(for postId: String) -> Task<Bool, Never> { toggleBackendPost(postId, save: true) }
 
     @discardableResult
     public func addComment(to postId: String, text: String) -> Task<Bool, Never> {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Task { false } }
-        return mutateBackendPost(postId, label: "Add comment") { _ = try await AlineAPI.addComment(discussionID: postId, body: text) }
+        createBackendComment(postID: postId, parentID: nil, text: text)
     }
 
     @discardableResult
     public func addReply(to postId: String, commentId: String, text: String) -> Task<Bool, Never> {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Task { false } }
-        return mutateBackendPost(postId, label: "Add reply") { _ = try await AlineAPI.addComment(discussionID: postId, body: text, parentID: commentId) }
+        createBackendComment(postID: postId, parentID: commentId, text: text)
     }
 
-    public func toggleLikeComment(postId: String, commentId: String) {
-        mutateBackendPost(postId, label: "Like comment") { _ = try await AlineAPI.toggleCommentLike(commentId) }
+    @discardableResult
+    public func toggleLikeComment(postId: String, commentId: String) -> Task<Bool, Never> {
+        likeBackendComment(postID: postId, commentID: commentId)
     }
 
-    public func incrementShare(for postId: String) {
-        mutateBackendPost(postId, label: "Share discussion") { _ = try await AlineAPI.share(discussionID: postId) }
+    @discardableResult
+    public func incrementShare(for postId: String) -> Task<Bool, Never> { shareBackendPost(postId) }
+
+    @discardableResult
+    public func deleteComment(postId: String, commentId: String) -> Task<Bool, Never> {
+        deleteBackendComment(postID: postId, commentID: commentId)
     }
 
-    public func deleteComment(postId: String, commentId: String) {
-        mutateBackendPost(postId, label: "Delete comment") { try await AlineAPI.deleteComment(commentId) }
+    @discardableResult
+    public func reportComment(postID: String, commentID: String) -> Task<Bool, Never> {
+        let key = BackendSession.shared.generation.uuidString + ":" + commentID
+        if let pending = pendingReports[key] { return pending }
+        guard let comment = localComment(postID: postID, commentID: commentID) else { return Task { false } }
+        let rawMessage = "Discussion: \(postID)\nComment: \(resolvedCommentID(commentID))\nContent: \(comment.text)"
+        let message = String(String.UnicodeScalarView(rawMessage.unicodeScalars.prefix(2000)))
+        let write = BackendSession.shared.write("Report comment") {
+            try await AlineAPI.sendFeedback(category: "Community report", message: message)
+            return {}
+        }
+        let task = Task { @MainActor in
+            let success = await write.value
+            self.pendingReports.removeValue(forKey: key)
+            return success
+        }
+        pendingReports[key] = task
+        return task
     }
 
     public init() {}
@@ -1178,7 +1215,8 @@ public final class CommunityViewModel: ObservableObject {
 public final class InterviewPrepViewModel: ObservableObject {
     func backendUpvoteCommitted() { upvoteFeedback += 1 }
     @Published public var questions: [InterviewQuestion] = []
-    
+    let toggleIntents = ToggleIntentCoordinator()
+
     // Multiple selection support (Items 3 & 4)
     @Published public var selectedCompanies: Set<String> = []
     @Published public var selectedRoles: Set<String> = []
@@ -1455,7 +1493,7 @@ public final class InterviewPrepViewModel: ObservableObject {
         "Apple", "Meta", "Wells Fargo"
     ]
 
-    public let allCompanies: [String] = [
+    private let defaultCompanies: [String] = [
         "Google", "Microsoft", "Amazon", "Apple",
         "Meta", "TCS", "Infosys", "Wells Fargo",
         "Flipkart", "Netflix", "Uber", "Spotify",
@@ -1463,6 +1501,14 @@ public final class InterviewPrepViewModel: ObservableObject {
         "Adobe", "Salesforce", "Cisco", "Intel",
         "Nvidia", "Databricks", "Snowflake", "Palantir"
     ]
+
+    // Keep the original grid and its ordering; append companies supplied by real content.
+    public var allCompanies: [String] {
+        let extra = Set(questions.compactMap(\.companyName).flatMap {
+            $0.components(separatedBy: " · ")
+        }).subtracting(defaultCompanies)
+        return defaultCompanies + extra.sorted()
+    }
 
     public let popularRoles: [String] = [
         "Software Engineer", "Data Analyst", "AI/ML Engineer",
@@ -1577,12 +1623,19 @@ public final class InterviewPrepViewModel: ObservableObject {
         mutateBackendQuestion(question.id, save: false)
     }
 
-    public func toggleSave(for questionId: String) {
+    @discardableResult
+    public func toggleSave(for questionId: String) -> Task<Bool, Never> {
         mutateBackendQuestion(questionId, save: true)
     }
 
-    public func toggleSave(for question: InterviewQuestion) {
+    @discardableResult
+    public func toggleSave(for question: InterviewQuestion) -> Task<Bool, Never> {
         mutateBackendQuestion(question.id, save: true)
+    }
+
+    @discardableResult
+    public func ensureUpvoted(for question: InterviewQuestion) -> Task<Bool, Never> {
+        mutateBackendQuestion(question.id, save: false, target: true)
     }
 
     public func toggleHint(for id: String) {

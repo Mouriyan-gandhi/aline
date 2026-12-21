@@ -47,6 +47,10 @@ class InterviewQuestion(BaseModel):
     saved_by_me: bool = False
     is_mine: bool = False
     created_at: str
+    source_id: Optional[str] = None
+    source_url: Optional[str] = None
+    source_revision: Optional[str] = None
+    source_license: Optional[str] = None
 
 
 class CreateQuestionRequest(BaseModel):

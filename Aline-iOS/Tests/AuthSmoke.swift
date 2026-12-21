@@ -20,7 +20,7 @@ struct AuthSmoke {
         try await auth.verify(email: "tester@example.test", code: "123456")
         let userA = store.read()!.user.id
         let isNew = try await before.completeAuthenticatedLogin()
-        precondition(isNew && before.isAuthenticated && !before.hasCompletedOnboarding)
+        precondition(isNew && before.isAuthenticated && !before.hasCompletedOnboarding && !before.isPreparingOpportunities)
         precondition(before.currentUserEmail == "tester@example.test" && before.currentUserFullName == "Auth Tester")
         struct Header: Decodable { let authenticated: Bool }
         let header: Header = try await APIClient.get("__test_auth/header")
@@ -28,16 +28,27 @@ struct AuthSmoke {
         var onboarding = ProfileUpdateRequest(deviceId: userA)
         onboarding.onboardingCompleted = true
         _ = try await AlineAPI.updateProfile(onboarding)
+        UserDefaults.standard.removeObject(forKey: "pendingOpportunityPreparationAccount")
         let returning = AppNavigationViewModel()
         await returning.restoreAuthenticatedSession()
-        precondition(returning.isAuthenticated && returning.hasCompletedOnboarding)
+        precondition(returning.isAuthenticated && returning.hasCompletedOnboarding && returning.isPreparingOpportunities,
+                     "A restored existing account must show the job loader even without a pending onboarding marker")
+        returning.finishOpportunityPreparation()
+        precondition(!returning.isPreparingOpportunities)
+        await returning.restoreAuthenticatedSession()
+        precondition(!returning.isPreparingOpportunities,
+                     "An already open dashboard must not replay the loader on an ordinary restore call")
+        let explicitSignIn = AppNavigationViewModel()
+        let needsOnboarding = try await explicitSignIn.completeAuthenticatedLogin()
+        precondition(!needsOnboarding && explicitSignIn.isPreparingOpportunities,
+                     "Returning provider logins must wait for their initial jobs before exposing Discover")
         let googleEnabled = try await auth.providerEnabled("google")
         precondition(!googleEnabled)
         try await auth.recover(email: "tester@example.test")
         try await auth.verify(email: "tester@example.test", code: "123456", recovery: true)
         try await auth.updatePassword("new-fixture-password")
         before.signOut()
-        precondition(store.read() == nil && !before.isAuthenticated)
+        precondition(store.read() == nil && !before.isAuthenticated && !before.isPreparingOpportunities)
         do { let _: Header = try await APIClient.get("__test_auth/header"); fatalError("Unsigned request sent") }
         catch SignInError.notSignedIn { }
         do { try await auth.signIn(email: "tester@example.test", password: "wrong-password"); fatalError("Wrong password accepted") }
@@ -92,6 +103,6 @@ struct AuthSmoke {
             try await auth.signInWithApple(identityToken: "invalid-token", nonce: "fixture-nonce", fullName: nil, generation: store.generation)
             fatalError("Invalid Apple token was accepted")
         } catch { precondition(store.read() == nil) }
-        print("Auth smoke passed: real REST contracts, OTP/password rejection, authenticated headers, server onboarding state, refresh coalescing, account switches and logout races.")
+        print("Auth smoke passed: returning sign-in/restoration job gates, no replay on active sessions, real REST contracts, OTP/password rejection, authenticated headers, server onboarding state, refresh coalescing, account switches and logout races.")
     }
 }
