@@ -25,3 +25,8 @@ To review the latest source against Mouryan's main:
 https://github.com/Mouriyan-gandhi/aline/compare/main...Harshit-OO7:Aline-Backend:codex/supabase-render-20261219?expand=1
 
 Install the latest iPhone binary through Xcode: Aline Cloud → your iPhone → Command-R. A GitHub push updates source, not an already installed app. The most recent returning-sign-in behavior still needs a normal device acceptance run; focused auth/loading tests passed. No App Store or TestFlight distribution was performed.
+
+
+## Interview catalogue update (2026-12-21)
+
+Source commit `e87bb73264bd6516c30be3b3b06a18e9489983ff` was pushed to `codex/supabase-render-20261219`. It adds the MIT-attributed interview catalogue and data mappings with no changes to app view/theme source. Render deploy `dep-dckbs5dbedkc73a6iaag` is live. The 124 catalogue rows, 236 company associations, database privileges and HTTP health were verified; see Interview-catalog.md.

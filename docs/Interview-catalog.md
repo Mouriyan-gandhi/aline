@@ -29,7 +29,8 @@ New private PostgreSQL tables: `interview_catalog_sources`, `interview_catalog_e
 - Actual Swift services/models/viewmodels compiled and passed a local HTTP smoke test, including decoding, imported-versus-community classification, original company order, company/general wizard filters, saves, votes and non-AI solution reveal.
 - iOS Simulator target typecheck passed for services/models/viewmodels. No view/theme files were modified.
 - All five catalogue contracts also passed against isolated Supabase PostgreSQL schemas (132.4 seconds). The new tables had RLS enabled; each disposable schema was removed after testing.
-- Deployment status is recorded below after completion.
+- Source commit `e87bb73264bd6516c30be3b3b06a18e9489983ff` is live on the existing Render free service. Deploy: `dep-dckbs5dbedkc73a6iaag`.
+- Live checks verified all 124 exercise prompts/answers against the bundled snapshot, 236 company associations, 15 companies, RLS on all three new tables, no direct schema access for anon/authenticated clients, HTTP health 200 and the provenance fields in the deployed API schema.
 
 Reproduce the focused Swift test with `ALINE_SMOKE_ONLY=interview-catalog <backend-venv-python> Aline-iOS/Tests/run_local_smoke.py`. Backend test: `PYTHONPATH=backend python -m unittest discover -s tests -p test_interview_catalog.py -v`.
 
@@ -46,3 +47,21 @@ Open the prepared project and run **Aline Cloud**. In Community → Interview Qu
 5. Check an unsupported company or Behavioral: it should remain empty rather than display fabricated data.
 
 Normal Xcode build, simulator/device visual inspection and final tap-through remain acceptance checks on the user's Mac. This session verified the real data/viewmodel flow, not a GUI device run.
+
+## Verified live company counts
+
+- Adobe: 2
+- Airbnb: 9
+- Amazon: 24
+- Apple: 2
+- Bloomberg: 6
+- Google: 57
+- LinkedIn: 21
+- Meta: 62
+- Microsoft: 9
+- Palantir: 2
+- Snapchat: 3
+- Uber: 25
+- X (Twitter): 11
+- Yahoo: 2
+- Yelp: 1
