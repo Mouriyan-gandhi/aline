@@ -229,7 +229,7 @@ extension InterviewQuestion {
             hasAIGeneratedSolution: dto.answer == nil,
             timeComplexity: dto.timeComplexity,
             spaceComplexity: dto.spaceComplexity,
-            isCommunityReported: true
+            isCommunityReported: dto.sourceId == nil
         )
     }
 }

@@ -205,6 +205,26 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS interview_catalog_sources (
+                source_id TEXT PRIMARY KEY,
+                source_revision TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                imported_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS interview_catalog_entries (
+                question_id TEXT PRIMARY KEY REFERENCES interview_questions(id) ON DELETE CASCADE,
+                source_id TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                source_revision TEXT NOT NULL,
+                source_license TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS interview_question_companies (
+                question_id TEXT NOT NULL REFERENCES interview_questions(id) ON DELETE CASCADE,
+                company TEXT NOT NULL,
+                PRIMARY KEY (question_id, company)
+            );
+            CREATE INDEX IF NOT EXISTS idx_interview_company ON interview_question_companies(company);
+
             CREATE TABLE IF NOT EXISTS question_upvotes (
                 user_id TEXT NOT NULL REFERENCES users(id),
                 question_id TEXT NOT NULL REFERENCES interview_questions(id),
@@ -870,7 +890,11 @@ def list_questions(
 ) -> list[dict]:
     conditions, params = [], [viewer_user_id or "", viewer_user_id or "", viewer_user_id or ""]
     if companies:
-        conditions.append(f"LOWER(q.company) IN ({', '.join('?' for _ in companies)})")
+        slots = ', '.join('?' for _ in companies)
+        conditions.append(f"(LOWER(q.company) IN ({slots}) OR EXISTS ("
+                          f"SELECT 1 FROM interview_question_companies qc WHERE qc.question_id = q.id "
+                          f"AND LOWER(qc.company) IN ({slots})))")
+        params.extend(c.lower() for c in companies)
         params.extend(c.lower() for c in companies)
     if roles:
         conditions.append(f"LOWER(q.role) IN ({', '.join('?' for _ in roles)})")
@@ -885,11 +909,12 @@ def list_questions(
     with _connection() as conn:
         rows = conn.execute(
             f"""
-            SELECT q.*,
+            SELECT q.*, ce.source_id, ce.source_url, ce.source_revision, ce.source_license,
                    EXISTS(SELECT 1 FROM question_upvotes v WHERE v.question_id = q.id AND v.user_id = ?) AS upvoted_by_me,
                    EXISTS(SELECT 1 FROM question_saves s WHERE s.question_id = q.id AND s.user_id = ?) AS saved_by_me,
                    (q.user_id = ?) AS is_mine
             FROM interview_questions q
+            LEFT JOIN interview_catalog_entries ce ON ce.question_id = q.id
             {where}
             ORDER BY q.upvotes_count DESC, q.created_at DESC
             """,

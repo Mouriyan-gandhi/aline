@@ -15,10 +15,12 @@ from pathlib import Path
 
 frontend = Path(__file__).resolve().parents[1]
 backend = frontend.parent / 'Aline-Backend'
-if not backend.is_dir():
-    backend = frontend.parent
+if not backend.exists():
+    backend = frontend.parent  # combined GitHub repository layout
 app = frontend / 'Aline'
 env = dict(os.environ)
+only = env.get('ALINE_SMOKE_ONLY')
+env['SEED_INTERVIEW_CATALOG'] = '1' if only == 'interview-catalog' else '0'
 env['ALINE_TESTING_INSECURE_BACKEND'] = '1'
 xcode = Path('/Applications/Xcode.app/Contents/Developer')
 if xcode.exists():
@@ -91,7 +93,9 @@ with tempfile.TemporaryDirectory(prefix='aline-contract-') as tmp:
             export_sources = vm_sources[:-1] + [frontend / 'Tests/ResumePDFExportSmoke.swift']
             auth_sources = vm_sources[:-1] + [frontend / 'Tests/AuthSmoke.swift']
             ai_sources = vm_sources[:-1] + [frontend / 'Tests/OnDeviceAISmoke.swift']
-            for name, sources in [('contracts', contract_sources), ('viewmodels', vm_sources), ('request-state', state_sources), ('opportunity-preparation', vm_sources[:-1] + [frontend / 'Tests/OpportunityPreparationSmoke.swift']), ('resume-upload', upload_sources), ('pdf-export', export_sources), ('auth', auth_sources), ('on-device-ai', ai_sources), ('resume-analysis', vm_sources[:-1] + [frontend / 'Tests/ResumeAnalysisSmoke.swift']), ('certificate-analysis', [app / 'Services/CertificateAnalysis.swift', frontend / 'Tests/CertificateAnalysisSmoke.swift']), ('company-identity', [app / 'Services/CompanyIdentity.swift', frontend / 'Tests/CompanyIdentitySmoke.swift'])]:
+            for name, sources in [('contracts', contract_sources), ('viewmodels', vm_sources), ('request-state', state_sources), ('opportunity-preparation', vm_sources[:-1] + [frontend / 'Tests/OpportunityPreparationSmoke.swift']), ('resume-upload', upload_sources), ('pdf-export', export_sources), ('auth', auth_sources), ('on-device-ai', ai_sources), ('resume-analysis', vm_sources[:-1] + [frontend / 'Tests/ResumeAnalysisSmoke.swift']), ('certificate-analysis', [app / 'Services/CertificateAnalysis.swift', frontend / 'Tests/CertificateAnalysisSmoke.swift']), ('company-identity', [app / 'Services/CompanyIdentity.swift', frontend / 'Tests/CompanyIdentitySmoke.swift']), ('interview-catalog', vm_sources[:-1] + [frontend / 'Tests/InterviewCatalogSmoke.swift'])]:
+                if only and name != only: continue
+                if name == 'interview-catalog' and only != name: continue
                 executable = scratch / name
                 subprocess.run(common + [str(p) for p in sources] + ['-o', str(executable)], env=env, check=True)
                 run_env = dict(env)

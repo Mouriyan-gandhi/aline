@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 os.environ['SEED_DEMO_QUESTIONS'] = '0'
+os.environ.setdefault('SEED_INTERVIEW_CATALOG', '0')
 os.environ['ALINE_AUTH_MODE'] = 'development'
 from app import main
 from app.schemas import Job

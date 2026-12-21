@@ -1,0 +1,129 @@
+3Sum|Return the distinct triples of values in an integer array whose sum is zero. Do not repeat equivalent triples.
+3SumSmaller|Count the index triples i < j < k whose values sum to less than a given target.
+AddAndSearchWordDataStructureDesign|Build a word dictionary supporting insertion and search. In a search pattern, a dot matches any single letter.
+AddBinary|Add two nonempty binary strings and return their sum as a binary string.
+AddDigits|Repeatedly sum a nonnegative integer's decimal digits until only one digit remains.
+AddTwoNumbers|Two linked lists store nonnegative integers with the least significant digit first. Return their sum in the same representation.
+AndroidUnlockPatterns|Count valid unlock sequences on a 3-by-3 dot grid with lengths between m and n. A move crossing another dot requires that dot to have been visited, and dots cannot repeat.
+BestTimeToBuyAndSellStock|Find the largest profit obtainable by buying once and selling later in a sequence of daily prices. Return zero when no profitable transaction exists.
+BestTimeToBuyOrSellStock|Find the largest profit obtainable by buying once and selling later in a sequence of daily prices. Return zero when no profitable transaction exists.
+BinarySearchTreeIterator|Implement an iterator that visits a binary search tree's values in increasing order, exposing next and hasNext operations.
+BinaryTreeLevelOrderTraversal|Return a binary tree's values grouped by depth, visiting each level from left to right.
+BinaryTreePaths|Return every root-to-leaf path in a binary tree, expressing each path as a string.
+BinaryTreeVerticalOrderTraversal|Group a binary tree's values by vertical column, from leftmost to rightmost. Preserve top-to-bottom and left-to-right ordering within a column.
+BinaryWatch|A watch has four hour LEDs and six minute LEDs. List valid times with exactly the requested number of lit LEDs.
+BombEnemy|A grid contains enemies, walls and empty cells. Choose an empty cell for one bomb to eliminate the most enemies along its row and column, stopping at walls.
+BullsAndCows|Compare a secret digit string with a guess. Count exact-position matches as bulls and remaining matching digits as cows, respecting repeated-digit counts.
+CloneGraph|Create a deep copy of the undirected graph reachable from a given node, preserving all neighbor relationships.
+ClosestBinarySearchTreeValue|Find the value in a nonempty binary search tree closest to a floating-point target.
+CombinationSumIV|Count the ordered sequences of positive numbers from a distinct input set that sum to a target. Numbers may be reused.
+ContainsDuplicate|Determine whether an integer array contains any repeated value.
+ContainsDuplicatesII|Determine whether equal values appear at two distinct array indices whose distance is at most k.
+ConvertSortedArrayToBinarySearchTree|Construct a height-balanced binary search tree from an array sorted in ascending order.
+CountAndSay|Generate the nth term of the count-and-say sequence, starting at 1 and describing each consecutive run in the previous term.
+DailyTemperatures|For each daily temperature, return how many days must pass before a warmer temperature. Use zero if none follows.
+DecodeString|Expand strings containing repeated blocks written as k[block]. Repetition blocks can be nested.
+DecodeWays|Count the ways to decode a digit string using 1 through 26 for A through Z. Zero cannot be decoded alone.
+EncodeAndDecodeTinyURL|Implement a reversible in-memory mapping from long URLs to shorter identifiers and back. This is a coding exercise, not a distributed-service design.
+ExclusiveTimeOfFunctions|Function start and end events are recorded on a single thread with nested calls and inclusive end timestamps. Compute each function's exclusive execution time.
+ExpressionAddOperators|Insert addition, subtraction or multiplication between a string's digits to produce expressions matching a target. Respect operator precedence and disallow leading zeros in multi-digit numbers.
+FindAllNumbersDisappearedInAnArray|An array of length n contains values from 1 through n, some repeated. Return the values in that range that are missing.
+FindTheCelebrity|Using a knows(a, b) query, find the person known by everybody else who knows nobody else. Return -1 if no such person exists.
+FindTheDifference|One lowercase string is a rearrangement of another with one extra character. Find the added character.
+FirstBadVersion|Versions are ordered so that every version after the first bad one is also bad. Locate the first bad version using an isBadVersion query.
+FirstUniqueCharacterInAString|Find the index of the first character that occurs only once in a lowercase string, or -1 if none exists.
+FlattenNestedListIterator|Implement an iterator over a nested list of integers that yields the integers in their original order.
+GameOfLife|Update a binary grid by one generation of Conway's Game of Life. Every cell's next state must use the original generation's eight neighbors.
+GeneralizedAbbreviation|Generate all generalized abbreviations of a word, replacing runs of omitted characters with their lengths.
+GenerateParentheses|List every well-formed arrangement of n pairs of parentheses.
+GroupAnagrams|Group words that contain the same letters with the same multiplicities.
+GroupShiftedStrings|Group lowercase strings that can be transformed into each other by shifting every letter by the same amount with alphabet wraparound.
+GuessNumberHigherOrLower|Find a hidden integer between 1 and n using a query that reports whether a guess is too high, too low or correct.
+HammingDistance|Count the differing bit positions in two nonnegative integers.
+HouseRobber|Choose nonadjacent entries in an array of nonnegative rewards to maximize their total.
+HouseRobberII|Choose nonadjacent rewards arranged in a circle to maximize their total. The first and last entries are adjacent.
+ImplementTrie|Build a lowercase-word trie supporting insertion, exact-word lookup and prefix lookup.
+InorderSuccessorInBST|Find the node visited immediately after a specified node in a binary search tree's inorder traversal, or null when none exists.
+InsertDeleteGetRandomO1|Implement a set with insertion, deletion and uniformly random selection, targeting average constant time per operation.
+InsertInterval|Insert a new interval into an ordered, nonoverlapping interval list and merge any resulting overlaps.
+IntegerToEnglishWords|Express a nonnegative integer in English words using the usual thousand, million and billion groups.
+IslandPerimeter|Compute the total boundary length of land cells in a binary grid, where cells share edges horizontally and vertically.
+JudgeRouteCircle|A robot starts at the origin and follows U, D, L and R instructions. Determine whether it returns to its starting position.
+KthLargestElementInAnArray|Find the kth largest array value, counting repeated values as separate entries.
+LetterCombinationsOfAPhoneNumber|List all letter combinations represented by a string of telephone keypad digits from 2 through 9.
+LinkedListCycle|Determine whether following next pointers in a singly linked list eventually revisits a node.
+LoggerRateLimiter|Implement a logger that emits a repeated message only when at least ten seconds have passed since that same message was last emitted. Timestamps arrive in order.
+LongestConsecutiveSequence|Find the length of the longest run of consecutive integer values in an unsorted array.
+LongestIncreasingSubsequence|Return the length of a longest strictly increasing subsequence of an integer array.
+LongestPalindromicSubstring|Find a longest contiguous substring that reads identically forwards and backwards.
+LongestSubstringWithAtMostKDistinctCharacters|Find the maximum length of a contiguous substring containing no more than k distinct characters.
+LowestCommonAncestorOfABinaryTree|Given two nodes present in a binary tree, find their lowest common ancestor. A node can be its own ancestor.
+MajorityElement|Find the value appearing more than half the time in a nonempty array where such a value is guaranteed to exist.
+MaximumDepthOfABinaryTree|Return the number of nodes on a binary tree's longest root-to-leaf path.
+MaximumProductOfWordLengths|Find the largest product of lengths of two lowercase words that share no letter.
+MaximumProductSubarray|Find the maximum product among all nonempty contiguous subarrays of an integer array.
+MaximumSizeSubarraySumEqualsK|Find the longest contiguous subarray whose sum equals k. Values may be positive, negative or zero.
+MaximumSubarray|Find the greatest sum among all nonempty contiguous subarrays.
+MeetingRooms|Determine whether a person can attend every meeting in a list of time intervals without overlaps.
+MergeIntervals|Combine overlapping intervals and return the resulting nonoverlapping intervals in order.
+MergeKSortedLists|Merge k ascending singly linked lists into one ascending linked list.
+MergeSortedArray|Merge two ascending arrays into the first array's existing buffer, which has enough trailing capacity for both sequences.
+MinCostClimbingStairs|Each stair has a nonnegative cost. Starting at stair zero or one and moving one or two stairs at a time, minimize the cost to move beyond the last stair.
+MinStack|Implement a stack supporting push, pop, top and retrieval of the current minimum in constant time.
+MinimumSizeSubarraySum|For positive array values and a positive target, find the shortest contiguous subarray with sum at least the target. Return zero if none exists.
+MinimumWindowSubstring|Find the shortest substring of s containing every character of t with at least its required multiplicity. Return an empty string if impossible.
+MissingRanges|Given sorted distinct integers within inclusive lower and upper bounds, describe the missing values as singleton values or ranges.
+MoveZeros|Move every zero to the end of an array in place while preserving the order of the nonzero values.
+MovingAverageFromDataStream|Maintain the average of the most recent size values from an incoming numeric stream.
+MultiplyStrings|Multiply two nonnegative decimal integer strings and return the decimal result without converting entire inputs to built-in numeric types.
+NumberOfIslands|Count connected regions of land in a binary grid, connecting cells only along shared edges.
+OneEditDistance|Determine whether exactly one insertion, deletion or replacement transforms one string into another.
+PacificAtlanticWaterFlow|In a height grid, water can move to adjacent cells of equal or lower height. Find cells that can drain to both the top/left boundary and the bottom/right boundary.
+PaintFence|Count ways to paint n fence posts with k colors so that no three consecutive posts share a color.
+PaintHouse|Each house has costs for three paint colors. Minimize the total cost while giving adjacent houses different colors.
+PaintHouseII|Each house has costs for k paint colors. Minimize the total cost while giving adjacent houses different colors.
+PalindromeLinkedList|Determine whether the values in a singly linked list form a palindrome.
+PalindromePermutation|Determine whether rearranging a string's characters can produce a palindrome.
+PalindromicSubstrings|Count all contiguous substrings that are palindromes, counting separate positions separately.
+Permutations|Generate all permutations of an array of distinct values.
+PlusOne|An array stores a nonnegative integer's decimal digits, most significant first. Add one and return the resulting digits.
+PlusOneLinkedList|A linked list stores decimal digits with the most significant digit first. Add one and return the resulting list.
+PowerOfTwo|Determine whether an integer is a positive power of two.
+PowerOfXToTheN|Compute x raised to an integer exponent n, supporting negative exponents and the minimum signed integer exponent.
+ProductOfArrayExceptSelf|For each array position, return the product of all other values without division.
+RegularExpressionMatching|Match an entire string against a pattern supporting dot for any character and star for zero or more repetitions of its preceding element.
+RemoveDuplicatesFromSortedArray|Compact a sorted array in place so each distinct value appears once. Return the length of the valid prefix.
+RemoveInvalidParentheses|Remove as few parentheses as possible to make a string valid, returning every distinct valid result.
+ReverseLinkedList|Reverse a singly linked list's next pointers and return the new head.
+ReverseVowelsOfAString|Reverse the order of the vowels in a string while leaving all other character positions unchanged.
+ReverseWordsInAString|Reverse the order of words in a sentence, trimming exterior spaces and using one space between words.
+RomanToInteger|Convert a valid Roman numeral into its integer value, including subtractive pairs.
+RotateImage|Rotate a square matrix ninety degrees clockwise in place.
+SearchInRotatedSortedArray|Find a target in a rotated ascending array of distinct values, returning its index or -1.
+SentenceScreenFitting|A screen has a fixed number of rows and columns. Words cannot split across lines. Count how many complete repetitions of a sentence fit.
+ShortestDistanceFromAllBuildings|In a grid containing buildings, obstacles and empty cells, choose an empty cell minimizing the sum of four-directional walking distances to every building. Return -1 if impossible.
+SortColors|Reorder an array containing only 0, 1 and 2 so equal values are grouped in ascending order, in place.
+SparseMatrixMultiplication|Compute the product of two compatible matrices, taking advantage of zero entries where practical.
+SpiralMatrix|Return a rectangular matrix's entries in clockwise spiral order, starting at the top-left corner.
+SquareRootX|Return the integer floor of the square root of a nonnegative integer.
+StrobogrammaticNumber|Determine whether a digit string represents the same sequence after a 180-degree rotation, using valid rotating digit pairs.
+Subsets|Generate every subset of an array of distinct integers, including the empty subset.
+SubsetsII|Generate every distinct subset of an integer array that may contain repeated values.
+SumOfLeftLeaves|Sum the values of all leaves that are the left child of their parent in a binary tree.
+SummaryRanges|Compress a sorted array of distinct integers into maximal consecutive ranges.
+SymmetricTree|Determine whether a binary tree is a mirror image of itself around its root.
+TrappingRainWater|Given nonnegative bar heights of unit width, compute the volume of water retained between the bars.
+TwoSum|Return two distinct indices whose array values sum to a target. Assume exactly one valid pair exists.
+UniquePaths|Count rightward-and-downward paths from the top-left corner to the bottom-right corner of an m-by-n grid.
+UniqueWordAbbreviation|Abbreviate words longer than two letters with their first letter, interior-letter count and last letter. Determine whether a query's abbreviation conflicts with any different dictionary word.
+Utf8Validation|Each integer's lowest eight bits represents a byte. Determine whether the sequence has structurally valid UTF-8 leading and continuation-byte patterns.
+ValidPalindrome|Determine whether a string is a palindrome after ignoring non-alphanumeric characters and character case.
+ValidParentheses|Determine whether a string of round, square and curly brackets is correctly nested and closed.
+ValidSudoku|Check whether the filled entries of a 9-by-9 Sudoku grid obey row, column and 3-by-3 box uniqueness rules. Do not solve the puzzle.
+ValidateBinarySearchTree|Determine whether every node in a binary tree satisfies strict binary-search-tree ordering relative to all ancestors.
+WallsAndGates|Fill each reachable empty room in a grid with its distance to the nearest gate, avoiding walls and using four-directional movement.
+WiggleSort|Reorder an integer array in place so its values alternate between less-than-or-equal and greater-than-or-equal relationships.
+WordBreak|Determine whether a string can be segmented into one or more dictionary words, allowing words to be reused.
+WordSearch|Determine whether a word can be traced through horizontally or vertically adjacent grid cells without reusing a cell in the same path.
+WordSquares|Build all square arrangements of equal-length words whose rows and corresponding columns read identically. The source implementation allows reuse of input words.
+ZigZagIterator|Implement an iterator that alternates between two integer lists until both are exhausted, continuing with the remaining list when one finishes.

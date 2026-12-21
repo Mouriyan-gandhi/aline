@@ -1475,7 +1475,7 @@ public final class InterviewPrepViewModel: ObservableObject {
         "Apple", "Meta", "Wells Fargo"
     ]
 
-    public let allCompanies: [String] = [
+    private let defaultCompanies: [String] = [
         "Google", "Microsoft", "Amazon", "Apple",
         "Meta", "TCS", "Infosys", "Wells Fargo",
         "Flipkart", "Netflix", "Uber", "Spotify",
@@ -1483,6 +1483,14 @@ public final class InterviewPrepViewModel: ObservableObject {
         "Adobe", "Salesforce", "Cisco", "Intel",
         "Nvidia", "Databricks", "Snowflake", "Palantir"
     ]
+
+    // Keep the original grid and its ordering; append companies supplied by real content.
+    public var allCompanies: [String] {
+        let extra = Set(questions.compactMap(\.companyName).flatMap {
+            $0.components(separatedBy: " · ")
+        }).subtracting(defaultCompanies)
+        return defaultCompanies + extra.sorted()
+    }
 
     public let popularRoles: [String] = [
         "Software Engineer", "Data Analyst", "AI/ML Engineer",

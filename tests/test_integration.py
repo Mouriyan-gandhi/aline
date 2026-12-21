@@ -18,7 +18,7 @@ class IntegrationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dbpatch = patch.object(db, 'DB_PATH', Path(self.tmp.name) / 'test.db')
         self.dbpatch.start()
-        self.envpatch = patch.dict(os.environ, {'SEED_DEMO_QUESTIONS': '0', 'ALINE_AUTH_MODE': 'development'})
+        self.envpatch = patch.dict(os.environ, {'SEED_DEMO_QUESTIONS': '0', 'SEED_INTERVIEW_CATALOG': '0', 'ALINE_AUTH_MODE': 'development'})
         self.envpatch.start()
         main.cache = main.JobsCache()
         job = Job(id='test-job', company='Test Company', platform='test', title='Software Engineer Intern', location='Bengaluru, India', apply_url='https://example.com/apply/test-job', extracted_skills=['Python'], description='Internship for a Python engineer', salary='INR 30,000/month')

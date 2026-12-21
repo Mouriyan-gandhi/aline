@@ -26,6 +26,7 @@ from app.community_db import (
 from app.recommend import UserFeatures, recommend
 from app.community_db import init_db as init_community_db
 from app.demo_questions import seed_demo_questions
+from app.interview_catalog import seed_interview_catalog
 from app.companies import COMPANIES, NEEDS_REVIEW
 from app.feedback import router as feedback_router
 from app.files import router as files_router
@@ -271,6 +272,9 @@ async def refresh_cache():
 @app.on_event("startup")
 async def on_startup():
     init_community_db()
+    imported = seed_interview_catalog()
+    if imported:
+        logger.info("Imported %d attributed interview practice exercises", imported)
     seeded = seed_demo_questions()
     if seeded:
         logger.info("Seeded %d DEMO interview questions (set SEED_DEMO_QUESTIONS=0 to stop)", seeded)
